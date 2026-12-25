@@ -1,50 +1,86 @@
-const mongoose = require("mongoose");
+require("dotenv").config();
 const express = require("express");
-const app = express();
+const cors = require("cors");
+const path = require("path");
+
+const { connectDB } = require("./config/db");
+
 const checkToken = require("./middleware/auth");
 const validate = require("./middleware/validation");
 const asyncMiddleware = require("./middleware/asyncMiddleware");
 const error = require("./middleware/error");
+const { getMe } = require("./route/auth/me");
 
-mongoose
-  .connect("mongodb://localhost/ecommerceapp")
-  .then(() => console.log("Connected to database MongoDB..."))
-  .catch((error) =>
-    console.error("Could not connect to database MongoDB...", error)
-  );
+// Routes
+const register = require("./route/auth/register");
+const login = require("./route/auth/login");
+const usersRouter = require("./route/users/route");
+const productRoutes = require("./route/products/route");
+const cartRoutes = require("./route/carts/route");
 
-let bodyParser = require("body-parser");
+const app = express();
 
-app.use(bodyParser.json());
+const PORT = process.env.PORT || 3000;
+
+// CORS Configuration
+app.use(
+  cors({
+    origin: process.env.FRONTEND_URL || "http://localhost:4200",
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "x-access-token"],
+  }),
+);
+
+// Body Parser
+app.use(express.json());
+
+// Static Images
+app.use(
+  "/public/images",
+  express.static(path.join(__dirname, "public", "images")),
+);
+
+app.get("/auth/me", checkToken, getMe);
+
+// Health Check
 app.get("/", (req, res) => {
-  res.send({ port: "Server Started." });
+  res.json({
+    success: true,
+    message: "Server is running.",
+  });
 });
 
-const register = require("./route/auth/register");
-
+// Authentication Routes
 app.post(
   "/register",
   validate(register.registerSchema),
-  asyncMiddleware(register.register)
+  asyncMiddleware(register.register),
 );
 
-const login = require("./route/auth/login");
 app.post("/login", validate(login.loginSchema), asyncMiddleware(login.login));
 
-//to get all users
-const usersRouter = require("./route/users/route");
+// Protected Routes
 app.use("/users", checkToken, usersRouter);
 
-const productRoutes = require("./route/products/route");
 app.use("/products", checkToken, productRoutes);
-
-const cartRoutes = require("./route/carts/route");
 
 app.use("/carts", checkToken, cartRoutes);
 
+// Global Error Handler
 app.use(error);
 
-//PORT
-const port = process.env.PORT || 3000;
+// Start Server
+const startServer = async () => {
+  try {
+    await connectDB();
 
-app.listen(port, () => console.log(`Listening on port ${port}...`));
+    app.listen(PORT, () => {
+      console.log(`Server is running on port ${PORT}`);
+    });
+  } catch (err) {
+    console.error("Server startup failed:", err.message);
+    process.exit(1);
+  }
+};
+
+startServer();

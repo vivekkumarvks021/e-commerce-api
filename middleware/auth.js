@@ -1,24 +1,60 @@
 const jwt = require("jsonwebtoken");
+
 const dbRegister = require("../models/register");
 
-const checkToken = (req, res, next) => {
+const { JWT_SECRET } = require("../config/jwt");
+
+const checkToken = async (req, res, next) => {
+  const token = req.headers["x-access-token"];
+
+  if (!token || typeof token !== "string") {
+    return res.status(401).json({
+      success: false,
+      message: "Authentication token is required.",
+    });
+  }
+
+  let decoded;
+
   try {
-    let token = req.headers["x-access-token"];
-    if (!token) {
-      return res.json({
+    decoded = jwt.verify(token, JWT_SECRET, {
+      algorithms: ["HS256"],
+    });
+
+    if (
+      !decoded ||
+      typeof decoded.id !== "string" ||
+      typeof decoded.exp !== "number"
+    ) {
+      throw new Error("Invalid token claims");
+    }
+  } catch {
+    return res.status(401).json({
+      success: false,
+      message: "Invalid or expired token.",
+    });
+  }
+
+  try {
+    const user = await dbRegister
+      .findOne({
+        email: decoded.id,
+      })
+      .select("userId name email mobile userType -_id")
+      .lean();
+
+    if (!user) {
+      return res.status(401).json({
         success: false,
-        message: "token not found.",
+        message: "User not found.",
       });
     }
 
-    const decoded = jwt.verify(token, "mySecretKey");
+    req.user = user;
 
-    const user = dbRegister.find({ email: decoded.id });
-    if (user) {
-      next();
-    }
+    next();
   } catch (error) {
-    res.json({ success: false, message: "Un-Authorised Token" });
+    next(error);
   }
 };
 

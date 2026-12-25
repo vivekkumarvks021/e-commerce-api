@@ -1,26 +1,12 @@
-const jwt = require("jsonwebtoken");
-
 const onlyAdmin = (req, res, next) => {
-  try {
-    let token = req.headers["x-access-token"];
-    if (!token) {
-      return res.json({
-        success: false,
-        message: "token not found.",
-      });
-    }
-
-    const decoded = jwt.verify(token, "mySecretKey");
-
-    if (decoded.userType === "admin") return next();
-
-    return res.json({
+  if (req.user?.userType !== "admin") {
+    return res.status(403).json({
       success: false,
-      message: "You are not allowed.",
+      message: "Access denied.",
     });
-  } catch (error) {
-    return res.json({ success: false, message: "Un-Authorised Token" });
   }
+
+  next();
 };
 
 module.exports = onlyAdmin;
