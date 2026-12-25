@@ -17,6 +17,7 @@ const login = require("./route/auth/login");
 const usersRouter = require("./route/users/route");
 const productRoutes = require("./route/products/route");
 const cartRoutes = require("./route/carts/route");
+const orderRouter = require("./route/orders/route");
 
 const app = express();
 
@@ -65,7 +66,8 @@ app.use("/users", checkToken, usersRouter);
 app.use("/products", checkToken, productRoutes);
 
 app.use("/carts", checkToken, cartRoutes);
-
+app.use("/products", checkToken, productRoutes);
+app.use("/orders", checkToken, orderRouter);
 // Global Error Handler
 app.use(error);
 
