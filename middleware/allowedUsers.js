@@ -45,4 +45,6 @@ const allowedUsers = (...roles) => [
   }),
 ];
 
-module.exports = allowedUsers;
+// module.exports = allowedUsers;
+module.exports =
+  require("../src/middlewares/allowedUsers.middleware").allowedUsers;

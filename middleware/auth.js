@@ -58,4 +58,5 @@ const checkToken = async (req, res, next) => {
   }
 };
 
-module.exports = checkToken;
+// module.exports = checkToken;
+module.exports = require("../src/middlewares/auth.middleware").requireAuth;

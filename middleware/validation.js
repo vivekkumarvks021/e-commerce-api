@@ -11,4 +11,5 @@ const validation = (schema) => async (req, res, next) => {
   }
 };
 
-module.exports = validation;
+// module.exports = validation;
+module.exports = require("../src/middlewares/validation.middleware").validate;
