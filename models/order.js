@@ -72,6 +72,59 @@ const shippingAddressSchema = new Schema(
   { _id: false },
 );
 
+const statusHistorySchema = new mongoose.Schema(
+  {
+    status: {
+      type: String,
+      required: true,
+    },
+
+    updatedAt: {
+      type: Date,
+      required: true,
+    },
+
+    updatedBy: {
+      type: String,
+      required: true,
+    },
+  },
+  {
+    _id: false,
+  },
+);
+
+const shipmentSchema = new mongoose.Schema(
+  {
+    courierName: {
+      type: String,
+      trim: true,
+      maxlength: 100,
+    },
+
+    trackingNumber: {
+      type: String,
+      trim: true,
+      maxlength: 150,
+    },
+
+    shippedAt: {
+      type: Date,
+    },
+
+    estimatedDeliveryDate: {
+      type: Date,
+    },
+
+    deliveredAt: {
+      type: Date,
+    },
+  },
+  {
+    _id: false,
+  },
+);
+
 // Order Schema
 const orderSchema = new Schema(
   {
@@ -122,7 +175,15 @@ const orderSchema = new Schema(
 
     status: {
       type: String,
-      enum: ["PLACED", "CONFIRMED", "SHIPPED", "DELIVERED", "CANCELLED"],
+      enum: [
+        "PLACED",
+        "CONFIRMED",
+        "PROCESSING",
+        "SHIPPED",
+        "DELIVERED",
+        "CANCELLED",
+        "OUT_FOR_DELIVERY",
+      ],
       default: "PLACED",
     },
 
@@ -136,6 +197,26 @@ const orderSchema = new Schema(
       type: String,
       enum: ["PENDING", "PAID", "CANCELLED"],
       default: "PENDING",
+    },
+
+    paymentConfirmedAt: {
+      type: Date,
+      default: null,
+    },
+
+    paymentConfirmedBy: {
+      type: String,
+      default: null,
+    },
+
+    statusHistory: {
+      type: [statusHistorySchema],
+      default: [],
+    },
+
+    shipment: {
+      type: shipmentSchema,
+      default: undefined,
     },
   },
   {

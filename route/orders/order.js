@@ -18,13 +18,23 @@ const ORDER_STATUS_TRANSITIONS = new Map([
 
   ["PROCESSING", ["SHIPPED", "CANCELLED"]],
 
-  ["SHIPPED", ["DELIVERED"]],
+  ["SHIPPED", ["OUT_FOR_DELIVERY", "DELIVERED"]],
+
+  ["OUT_FOR_DELIVERY", ["DELIVERED"]],
 
   ["DELIVERED", []],
 
   ["CANCELLED", []],
 ]);
 
+// Courier Tracking Configuration
+const COURIER_TRACKING_URLS = new Map([
+  ["delhivery", "https://www.delhivery.com/tracking"],
+
+  ["dtdc", "https://www.dtdc.com/track-your-shipment/"],
+]);
+
+// Validate Order Status
 const isValidOrderStatus = (status) => {
   if (ORDER_STATUSES.length) {
     return ORDER_STATUSES.includes(status);
@@ -33,7 +43,88 @@ const isValidOrderStatus = (status) => {
   return ORDER_STATUS_TRANSITIONS.has(status);
 };
 
-// Request Validation
+// Custom Order Error
+class OrderError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+// Check Payment Confirmation Eligibility
+const canConfirmPayment = (order) =>
+  order.status === "DELIVERED" &&
+  order.paymentMethod === "COD" &&
+  order.paymentStatus === "PENDING";
+
+// Get Courier Tracking URL
+const getCourierTrackingUrl = (courierName) => {
+  if (typeof courierName !== "string") {
+    return null;
+  }
+
+  return COURIER_TRACKING_URLS.get(courierName.trim().toLowerCase()) || null;
+};
+
+// Validate Shipment Details
+const validateShipmentDetails = (shipment) => {
+  if (!shipment || typeof shipment !== "object" || Array.isArray(shipment)) {
+    throw new OrderError(400, "Shipment details are required.");
+  }
+
+  const { courierName, trackingNumber, estimatedDeliveryDate } = shipment;
+
+  if (
+    typeof courierName !== "string" ||
+    courierName.trim().length < 2 ||
+    courierName.trim().length > 100
+  ) {
+    throw new OrderError(400, "Valid courier name is required.");
+  }
+
+  if (
+    typeof trackingNumber !== "string" ||
+    !trackingNumber.trim() ||
+    trackingNumber.trim().length > 150
+  ) {
+    throw new OrderError(400, "Valid tracking number is required.");
+  }
+
+  if (
+    typeof estimatedDeliveryDate !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(estimatedDeliveryDate)
+  ) {
+    throw new OrderError(400, "Valid estimated delivery date is required.");
+  }
+
+  const deliveryDate = new Date(`${estimatedDeliveryDate}T00:00:00.000Z`);
+
+  if (
+    Number.isNaN(deliveryDate.getTime()) ||
+    deliveryDate.toISOString().slice(0, 10) !== estimatedDeliveryDate
+  ) {
+    throw new OrderError(400, "Invalid estimated delivery date.");
+  }
+
+  const today = new Intl.DateTimeFormat("sv-SE", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+
+  if (estimatedDeliveryDate < today) {
+    throw new OrderError(400, "Estimated delivery date cannot be in the past.");
+  }
+
+  return {
+    courierName: courierName.trim(),
+    trackingNumber: trackingNumber.trim(),
+    estimatedDeliveryDate: deliveryDate,
+  };
+};
+
+// Place Order Request Validation
 const placeOrderSchema = Yup.object()
   .shape({
     checkoutRequestId: Yup.string().uuid().required(),
@@ -97,14 +188,6 @@ const placeOrderSchema = Yup.object()
       .required(),
   })
   .strict();
-
-// Custom Order Error
-class OrderError extends Error {
-  constructor(status, message) {
-    super(message);
-    this.status = status;
-  }
-}
 
 // Common Pagination Helper
 const getPagination = (query, maxLimit = 50) => {
@@ -174,39 +257,120 @@ const convertPriceToPaise = (price) => {
 const generateRequestHash = (payload) =>
   createHash("sha256").update(JSON.stringify(payload)).digest("hex");
 
-// Format Order Response
+// Format Status History
+const formatStatusHistory = (order) => {
+  const history = (order.statusHistory || []).map((item) => ({
+    status: item.status,
+    updatedAt: item.updatedAt,
+  }));
+
+  // Handle Existing Orders
+  const hasPlacedStatus = history.some((item) => item.status === "PLACED");
+
+  if (!hasPlacedStatus && order.createdAt) {
+    history.unshift({
+      status: "PLACED",
+      updatedAt: order.createdAt,
+    });
+  }
+
+  return history;
+};
+
+// Format Shipment Details
+const formatShipment = (shipment) => {
+  if (!shipment) {
+    return null;
+  }
+
+  return {
+    courierName: shipment.courierName ?? null,
+
+    trackingNumber: shipment.trackingNumber ?? null,
+
+    trackingUrl: getCourierTrackingUrl(shipment.courierName),
+
+    shippedAt: shipment.shippedAt ?? null,
+
+    estimatedDeliveryDate: shipment.estimatedDeliveryDate ?? null,
+
+    deliveredAt: shipment.deliveredAt ?? null,
+  };
+};
+
+// Check Customer Cancellation Eligibility
+const canCustomerCancel = (order) => {
+  const allowedStatuses = ORDER_STATUS_TRANSITIONS.get(order.status) || [];
+
+  return (
+    order.paymentMethod === "COD" &&
+    order.paymentStatus === "PENDING" &&
+    allowedStatuses.includes("CANCELLED")
+  );
+};
+
+// Format Customer Order Response
 const formatOrder = (order) => ({
   orderId: order.orderId,
+
   items: order.items,
+
   shippingAddress: order.shippingAddress,
+
   subtotalInPaise: order.subtotalInPaise,
+
   deliveryChargeInPaise: order.deliveryChargeInPaise,
+
   totalInPaise: order.totalInPaise,
+
   status: order.status,
+
   paymentMethod: order.paymentMethod,
+
   paymentStatus: order.paymentStatus,
+
+  paymentConfirmedAt: order.paymentConfirmedAt ?? null,
+
   createdAt: order.createdAt,
+
+  statusHistory: formatStatusHistory(order),
+
+  shipment: formatShipment(order.shipment),
+
+  canCancel: canCustomerCancel(order),
 });
 
 // Format Admin Order Response
 const formatAdminOrder = (order) => ({
   ...formatOrder(order),
+
   userId: order.userId,
 
   allowedNextStatuses: (
     ORDER_STATUS_TRANSITIONS.get(order.status) || []
   ).filter(isValidOrderStatus),
+
+  canConfirmPayment: canConfirmPayment(order),
+
+  paymentConfirmedBy: order.paymentConfirmedBy ?? null,
 });
 
 // Format Admin Order List Item
 const formatAdminOrderListItem = (order) => ({
   orderId: order.orderId,
+
   userId: order.userId,
+
   customerName: order.shippingAddress?.fullName,
+
   totalInPaise: order.totalInPaise,
+
   status: order.status,
+
   paymentMethod: order.paymentMethod,
+
   paymentStatus: order.paymentStatus,
+
   createdAt: order.createdAt,
 });
 
@@ -231,12 +395,19 @@ const placeOrder = async (req, res) => {
 
   const normalizedAddress = {
     fullName: shippingAddress.fullName,
+
     mobile: shippingAddress.mobile,
+
     addressLine1: shippingAddress.addressLine1,
+
     addressLine2: shippingAddress.addressLine2 ?? "",
+
     city: shippingAddress.city,
+
     state: shippingAddress.state,
+
     pinCode: shippingAddress.pinCode,
+
     country: shippingAddress.country,
   };
 
@@ -340,10 +511,15 @@ const placeOrder = async (req, res) => {
 
         return {
           productId: product.productId,
+
           title: product.title,
+
           productImage: product.productImage,
+
           quantity,
+
           unitPriceInPaise,
+
           totalInPaise,
         };
       });
@@ -375,16 +551,34 @@ const placeOrder = async (req, res) => {
         [
           {
             userId,
+
             checkoutRequestId,
+
             requestHash,
+
             items,
+
             shippingAddress: normalizedAddress,
+
             subtotalInPaise,
+
             deliveryChargeInPaise,
+
             totalInPaise,
+
             paymentMethod,
+
             paymentStatus: "PENDING",
+
             status: "PLACED",
+
+            statusHistory: [
+              {
+                status: "PLACED",
+                updatedAt: new Date(),
+                updatedBy: userId,
+              },
+            ],
           },
         ],
         { session },
@@ -429,13 +623,16 @@ const placeOrder = async (req, res) => {
         if (existingOrder.requestHash !== requestHash) {
           return res.status(409).json({
             success: false,
+
             message: "Checkout request ID has already been used.",
           });
         }
 
         return res.json({
           success: true,
+
           message: "Order already placed.",
+
           order: formatOrder(existingOrder),
         });
       }
@@ -500,6 +697,7 @@ const getMyOrders = async (req, res) => {
 
   return res.json({
     success: true,
+
     orders: orders.map(formatOrder),
 
     pagination: {
@@ -639,11 +837,47 @@ const getMyOrder = async (req, res) => {
   });
 };
 
+// Common Order Status Update Helper
+const applyOrderStatusUpdate = (
+  filter,
+  updateData,
+  userId,
+  now = new Date(),
+) => {
+  return dbOrder.findOneAndUpdate(
+    filter,
+    {
+      $set: updateData,
+
+      $push: {
+        statusHistory: {
+          status: updateData.status,
+          updatedAt: now,
+          updatedBy: userId,
+        },
+      },
+    },
+    {
+      new: true,
+      runValidators: true,
+    },
+  );
+};
+
 // Update Order Status - Admin
 const updateOrderStatus = async (req, res) => {
   const { orderId } = req.params;
 
-  const { status } = req.body || {};
+  const { status, shipment } = req.body || {};
+
+  const userId = req.user?.userId;
+
+  if (!userId) {
+    return res.status(401).json({
+      success: false,
+      message: "User identity not found.",
+    });
+  }
 
   if (typeof status !== "string") {
     return res.status(400).json({
@@ -676,7 +910,9 @@ const updateOrderStatus = async (req, res) => {
   if (order.status === normalizedStatus) {
     return res.json({
       success: true,
+
       message: "Order already has this status.",
+
       order: formatAdminOrder(order),
     });
   }
@@ -694,33 +930,283 @@ const updateOrderStatus = async (req, res) => {
     });
   }
 
-  // Update with Concurrency Protection
-  const updatedOrder = await dbOrder.findOneAndUpdate(
+  const now = new Date();
+
+  const updateData = {
+    status: normalizedStatus,
+  };
+
+  // Shipment Details Required
+  if (normalizedStatus === "SHIPPED") {
+    let shipmentDetails;
+
+    try {
+      shipmentDetails = validateShipmentDetails(shipment);
+    } catch (error) {
+      if (error instanceof OrderError) {
+        return res.status(error.status).json({
+          success: false,
+          message: error.message,
+        });
+      }
+
+      throw error;
+    }
+
+    updateData["shipment.courierName"] = shipmentDetails.courierName;
+
+    updateData["shipment.trackingNumber"] = shipmentDetails.trackingNumber;
+
+    updateData["shipment.estimatedDeliveryDate"] =
+      shipmentDetails.estimatedDeliveryDate;
+
+    updateData["shipment.shippedAt"] = now;
+  }
+
+  // Record Delivery Date
+  if (normalizedStatus === "DELIVERED") {
+    updateData["shipment.deliveredAt"] = now;
+  }
+
+  // Update Order with Concurrency Protection
+  const updatedOrder = await applyOrderStatusUpdate(
     {
       orderId,
       status: order.status,
     },
-    {
-      $set: {
-        status: normalizedStatus,
-      },
-    },
-    {
-      new: true,
-      runValidators: true,
-    },
+    updateData,
+    userId,
+    now,
   );
 
   if (!updatedOrder) {
     return res.status(409).json({
       success: false,
+
       message: "Order status has changed. Please refresh and try again.",
     });
   }
 
   return res.json({
     success: true,
+
     message: "Order status updated successfully.",
+
+    order: formatAdminOrder(updatedOrder),
+  });
+};
+
+// Cancel Current User Order
+const cancelMyOrder = async (req, res) => {
+  const userId = req.user?.userId;
+
+  const { orderId } = req.params;
+
+  if (!userId) {
+    return res.status(401).json({
+      success: false,
+      message: "User identity not found.",
+    });
+  }
+
+  // Customer Ownership Check
+  const order = await dbOrder
+    .findOne({
+      orderId,
+      userId,
+    })
+    .lean();
+
+  if (!order) {
+    return res.status(404).json({
+      success: false,
+      message: "Order not found.",
+    });
+  }
+
+  // Prevent Duplicate Cancellation
+  if (order.status === "CANCELLED") {
+    return res.json({
+      success: true,
+
+      message: "Order already cancelled.",
+
+      order: formatOrder(order),
+    });
+  }
+
+  // Validate Cancellation
+  if (!canCustomerCancel(order)) {
+    return res.status(409).json({
+      success: false,
+
+      message: "This order can no longer be cancelled.",
+    });
+  }
+
+  // Cancel Order Atomically
+  const updatedOrder = await applyOrderStatusUpdate(
+    {
+      orderId,
+      userId,
+      status: order.status,
+      paymentMethod: "COD",
+      paymentStatus: "PENDING",
+    },
+    {
+      status: "CANCELLED",
+    },
+    userId,
+  );
+
+  if (!updatedOrder) {
+    return res.status(409).json({
+      success: false,
+
+      message: "Order details have changed. Please refresh and try again.",
+    });
+  }
+
+  return res.json({
+    success: true,
+
+    message: "Order cancelled successfully.",
+
+    order: formatOrder(updatedOrder),
+  });
+};
+
+// Confirm COD Payment - Admin
+const confirmOrderPayment = async (req, res) => {
+  const userId = req.user?.userId;
+
+  const { orderId } = req.params;
+
+  if (!userId) {
+    return res.status(401).json({
+      success: false,
+      message: "User identity not found.",
+    });
+  }
+
+  // Admin Authorization
+  if (req.user.userType !== "admin") {
+    return res.status(403).json({
+      success: false,
+
+      message: "You do not have permission to confirm payments.",
+    });
+  }
+
+  // Fetch Existing Order
+  const order = await dbOrder.findOne({ orderId }).lean();
+
+  if (!order) {
+    return res.status(404).json({
+      success: false,
+
+      message: "Order not found.",
+    });
+  }
+
+  // Only COD Payments Can Be Confirmed
+  if (order.paymentMethod !== "COD") {
+    return res.status(400).json({
+      success: false,
+
+      message: "Payment confirmation is only available for COD orders.",
+    });
+  }
+
+  // Order Must Be Delivered
+  if (order.status !== "DELIVERED") {
+    return res.status(409).json({
+      success: false,
+
+      message: "Order must be delivered before confirming payment.",
+    });
+  }
+
+  // Prevent Duplicate Payment Confirmation
+  if (order.paymentStatus === "PAID") {
+    return res.json({
+      success: true,
+
+      message: "Payment already confirmed.",
+
+      order: formatAdminOrder(order),
+    });
+  }
+
+  // Validate Payment Confirmation
+  if (!canConfirmPayment(order)) {
+    return res.status(409).json({
+      success: false,
+
+      message: "Payment cannot be confirmed.",
+    });
+  }
+
+  // Confirm Payment Atomically
+  const updatedOrder = await dbOrder.findOneAndUpdate(
+    {
+      orderId,
+
+      status: "DELIVERED",
+
+      paymentMethod: "COD",
+
+      paymentStatus: "PENDING",
+    },
+    {
+      $set: {
+        paymentStatus: "PAID",
+
+        paymentConfirmedAt: new Date(),
+
+        paymentConfirmedBy: userId,
+      },
+    },
+    {
+      new: true,
+
+      runValidators: true,
+    },
+  );
+
+  // Handle Concurrent Payment Confirmation
+  if (!updatedOrder) {
+    const confirmedOrder = await dbOrder
+      .findOne({
+        orderId,
+        status: "DELIVERED",
+        paymentMethod: "COD",
+        paymentStatus: "PAID",
+      })
+      .lean();
+
+    if (confirmedOrder) {
+      return res.json({
+        success: true,
+
+        message: "Payment already confirmed.",
+
+        order: formatAdminOrder(confirmedOrder),
+      });
+    }
+
+    return res.status(409).json({
+      success: false,
+
+      message: "Payment details have changed. Please refresh and try again.",
+    });
+  }
+
+  return res.json({
+    success: true,
+
+    message: "Payment confirmed successfully.",
+
     order: formatAdminOrder(updatedOrder),
   });
 };
@@ -732,4 +1218,6 @@ module.exports = {
   getAllOrders,
   getMyOrder,
   updateOrderStatus,
+  cancelMyOrder,
+  confirmOrderPayment,
 };

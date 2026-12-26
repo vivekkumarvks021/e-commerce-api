@@ -11,6 +11,8 @@ const {
   getAllOrders,
   getMyOrder,
   updateOrderStatus,
+  cancelMyOrder,
+  confirmOrderPayment,
 } = require("./order");
 
 const router = express.Router();
@@ -38,5 +40,16 @@ router.patch(
 
 // Get Single Order - Customer & Admin
 router.get("/:orderId", allowedUsers(), asyncMiddleware(getMyOrder));
+router.patch(
+  "/:orderId/cancel",
+  allowedUsers(),
+  asyncMiddleware(cancelMyOrder),
+);
+
+router.patch(
+  "/admin/:orderId/confirm-payment",
+  allowedUsers("admin"),
+  asyncMiddleware(confirmOrderPayment),
+);
 
 module.exports = router;
