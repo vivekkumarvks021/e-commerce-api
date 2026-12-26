@@ -18,6 +18,9 @@ const { userRouter } = require("./routes/user.route");
 const productRoutes = require("../route/products/route");
 const cartRoutes = require("../route/carts/route");
 const orderRouter = require("../route/orders/route");
+const { productRouter } = require("./routes/product.route");
+const { categoryRouter } = require("./routes/category.route");
+const { cartRouter } = require("./routes/cart.route");
 
 const app = express();
 
@@ -56,9 +59,16 @@ app.use("/", authRouter);
 // app.use("/users", requireAuth, usersRouter);
 app.use("/users", userRouter);
 
-app.use("/products", requireAuth, productRoutes);
+// Category routes must come first
+app.use("/products", categoryRouter);
 
-app.use("/carts", requireAuth, cartRoutes);
+// Product Routes
+app.use("/products", productRouter);
+
+// app.use("/products", requireAuth, productRoutes);
+
+// app.use("/carts", requireAuth, cartRoutes);
+app.use("/carts", cartRouter);
 
 app.use("/orders", requireAuth, orderRouter);
 

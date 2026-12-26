@@ -17,4 +17,5 @@ let categorieSchma = Schema({
   ],
 });
 
-module.exports = mongoose.model("Categorie", categorieSchma);
+// module.exports = mongoose.model("Categorie", categorieSchma);
+module.exports = require("../src/models/category.model");

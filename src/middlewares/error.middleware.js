@@ -1,3 +1,5 @@
+const AppError = require("../utils/appError");
+
 const errorMiddleware = (error, req, res, next) => {
   if (res.headersSent) {
     return next(error);
@@ -58,7 +60,19 @@ const errorMiddleware = (error, req, res, next) => {
     message = "Internal server error.";
   }
 
+  // Additional Public Error Details
+  const publicDetails =
+    error instanceof AppError &&
+    statusCode < 500 &&
+    error.publicDetails &&
+    typeof error.publicDetails === "object" &&
+    !Array.isArray(error.publicDetails)
+      ? error.publicDetails
+      : {};
+
+  // Send Error Response
   return res.status(statusCode).json({
+    ...publicDetails,
     success: false,
     message,
   });
