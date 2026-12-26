@@ -1,5 +1,12 @@
 const mongoose = require("mongoose");
+
 const { randomUUID } = require("node:crypto");
+
+const {
+  ORDER_STATUSES,
+  PAYMENT_METHODS,
+  PAYMENT_STATUSES,
+} = require("../constants/order.constants");
 
 const { Schema } = mongoose;
 
@@ -45,22 +52,48 @@ const orderItemSchema = new Schema(
   { _id: false },
 );
 
-// Shipping Address
+// Shipping Address Schema
 const shippingAddressSchema = new Schema(
   {
-    fullName: { type: String, required: true, trim: true },
+    fullName: {
+      type: String,
+      required: true,
+      trim: true,
+    },
 
-    mobile: { type: String, required: true },
+    mobile: {
+      type: String,
+      required: true,
+    },
 
-    addressLine1: { type: String, required: true, trim: true },
+    addressLine1: {
+      type: String,
+      required: true,
+      trim: true,
+    },
 
-    addressLine2: { type: String, default: "", trim: true },
+    addressLine2: {
+      type: String,
+      default: "",
+      trim: true,
+    },
 
-    city: { type: String, required: true, trim: true },
+    city: {
+      type: String,
+      required: true,
+      trim: true,
+    },
 
-    state: { type: String, required: true, trim: true },
+    state: {
+      type: String,
+      required: true,
+      trim: true,
+    },
 
-    pinCode: { type: String, required: true },
+    pinCode: {
+      type: String,
+      required: true,
+    },
 
     country: {
       type: String,
@@ -72,7 +105,8 @@ const shippingAddressSchema = new Schema(
   { _id: false },
 );
 
-const statusHistorySchema = new mongoose.Schema(
+// Status History Schema
+const statusHistorySchema = new Schema(
   {
     status: {
       type: String,
@@ -89,12 +123,11 @@ const statusHistorySchema = new mongoose.Schema(
       required: true,
     },
   },
-  {
-    _id: false,
-  },
+  { _id: false },
 );
 
-const shipmentSchema = new mongoose.Schema(
+// Shipment Schema
+const shipmentSchema = new Schema(
   {
     courierName: {
       type: String,
@@ -120,9 +153,7 @@ const shipmentSchema = new mongoose.Schema(
       type: Date,
     },
   },
-  {
-    _id: false,
-  },
+  { _id: false },
 );
 
 // Order Schema
@@ -175,27 +206,19 @@ const orderSchema = new Schema(
 
     status: {
       type: String,
-      enum: [
-        "PLACED",
-        "CONFIRMED",
-        "PROCESSING",
-        "SHIPPED",
-        "DELIVERED",
-        "CANCELLED",
-        "OUT_FOR_DELIVERY",
-      ],
+      enum: ORDER_STATUSES,
       default: "PLACED",
     },
 
     paymentMethod: {
       type: String,
-      enum: ["COD"],
+      enum: PAYMENT_METHODS,
       default: "COD",
     },
 
     paymentStatus: {
       type: String,
-      enum: ["PENDING", "PAID", "CANCELLED"],
+      enum: PAYMENT_STATUSES,
       default: "PENDING",
     },
 
@@ -224,8 +247,21 @@ const orderSchema = new Schema(
   },
 );
 
-orderSchema.index({ userId: 1, checkoutRequestId: 1 }, { unique: true });
+// Prevent Duplicate Checkout Requests
+orderSchema.index(
+  {
+    userId: 1,
+    checkoutRequestId: 1,
+  },
+  {
+    unique: true,
+  },
+);
 
-orderSchema.index({ userId: 1, createdAt: -1 });
+// Customer Order Listing Index
+orderSchema.index({
+  userId: 1,
+  createdAt: -1,
+});
 
-module.exports = mongoose.model("Order", orderSchema);
+module.exports = mongoose.model("Order", orderSchema, "orders");
