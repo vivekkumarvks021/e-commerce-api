@@ -6,6 +6,33 @@ const dbOrder = require("../../models/order");
 const dbCart = require("../../models/cart");
 const dbProducts = require("../../models/product");
 
+// Order Status Configuration
+const ORDER_STATUSES = dbOrder.schema.path("status")?.enumValues || [];
+
+const supportsProcessing = ORDER_STATUSES.includes("PROCESSING");
+
+const ORDER_STATUS_TRANSITIONS = new Map([
+  ["PLACED", ["CONFIRMED", "CANCELLED"]],
+
+  ["CONFIRMED", [supportsProcessing ? "PROCESSING" : "SHIPPED", "CANCELLED"]],
+
+  ["PROCESSING", ["SHIPPED", "CANCELLED"]],
+
+  ["SHIPPED", ["DELIVERED"]],
+
+  ["DELIVERED", []],
+
+  ["CANCELLED", []],
+]);
+
+const isValidOrderStatus = (status) => {
+  if (ORDER_STATUSES.length) {
+    return ORDER_STATUSES.includes(status);
+  }
+
+  return ORDER_STATUS_TRANSITIONS.has(status);
+};
+
 // Request Validation
 const placeOrderSchema = Yup.object()
   .shape({
@@ -79,6 +106,42 @@ class OrderError extends Error {
   }
 }
 
+// Common Pagination Helper
+const getPagination = (query, maxLimit = 50) => {
+  const rawPage = query.page ?? "1";
+  const rawLimit = query.limit ?? "10";
+
+  if (
+    typeof rawPage !== "string" ||
+    typeof rawLimit !== "string" ||
+    !/^\d+$/.test(rawPage) ||
+    !/^\d+$/.test(rawLimit)
+  ) {
+    throw new OrderError(400, "Invalid pagination parameters.");
+  }
+
+  const page = Number(rawPage);
+  const limit = Number(rawLimit);
+  const skip = (page - 1) * limit;
+
+  if (
+    !Number.isSafeInteger(page) ||
+    !Number.isSafeInteger(limit) ||
+    !Number.isSafeInteger(skip) ||
+    page < 1 ||
+    limit < 1 ||
+    limit > maxLimit
+  ) {
+    throw new OrderError(400, "Invalid pagination parameters.");
+  }
+
+  return {
+    page,
+    limit,
+    skip,
+  };
+};
+
 // Normalize Cart Products
 const normalizeProducts = (products) =>
   products
@@ -118,6 +181,28 @@ const formatOrder = (order) => ({
   shippingAddress: order.shippingAddress,
   subtotalInPaise: order.subtotalInPaise,
   deliveryChargeInPaise: order.deliveryChargeInPaise,
+  totalInPaise: order.totalInPaise,
+  status: order.status,
+  paymentMethod: order.paymentMethod,
+  paymentStatus: order.paymentStatus,
+  createdAt: order.createdAt,
+});
+
+// Format Admin Order Response
+const formatAdminOrder = (order) => ({
+  ...formatOrder(order),
+  userId: order.userId,
+
+  allowedNextStatuses: (
+    ORDER_STATUS_TRANSITIONS.get(order.status) || []
+  ).filter(isValidOrderStatus),
+});
+
+// Format Admin Order List Item
+const formatAdminOrderListItem = (order) => ({
+  orderId: order.orderId,
+  userId: order.userId,
+  customerName: order.shippingAddress?.fullName,
   totalInPaise: order.totalInPaise,
   status: order.status,
   paymentMethod: order.paymentMethod,
@@ -220,7 +305,9 @@ const placeOrder = async (req, res) => {
 
       const products = await dbProducts
         .find({
-          productId: { $in: productIds },
+          productId: {
+            $in: productIds,
+          },
         })
         .session(session)
         .lean();
@@ -323,9 +410,11 @@ const placeOrder = async (req, res) => {
 
     return res.status(alreadyPlaced ? 200 : 201).json({
       success: true,
+
       message: alreadyPlaced
         ? "Order already placed."
         : "Order placed successfully.",
+
       order: formatOrder(createdOrder),
     });
   } catch (error) {
@@ -365,36 +454,6 @@ const placeOrder = async (req, res) => {
   }
 };
 
-// Get Current User's Order
-const getMyOrder = async (req, res) => {
-  const userId = req.user?.userId;
-  const { orderId } = req.params;
-
-  if (!userId) {
-    return res.status(401).json({
-      success: false,
-      message: "User identity not found.",
-    });
-  }
-
-  const order = await dbOrder.findOne({
-    orderId,
-    userId,
-  });
-
-  if (!order) {
-    return res.status(404).json({
-      success: false,
-      message: "Order not found.",
-    });
-  }
-
-  res.json({
-    success: true,
-    order: formatOrder(order),
-  });
-};
-
 // Get Current User Orders
 const getMyOrders = async (req, res) => {
   const userId = req.user?.userId;
@@ -406,31 +465,32 @@ const getMyOrders = async (req, res) => {
     });
   }
 
-  const page = Number(req.query.page ?? 1);
-  const limit = Number(req.query.limit ?? 10);
+  let pagination;
 
-  const skip = (page - 1) * limit;
+  try {
+    pagination = getPagination(req.query);
+  } catch (error) {
+    if (error instanceof OrderError) {
+      return res.status(error.status).json({
+        success: false,
+        message: error.message,
+      });
+    }
 
-  if (
-    !Number.isSafeInteger(page) ||
-    !Number.isSafeInteger(limit) ||
-    page < 1 ||
-    limit < 1 ||
-    limit > 50 ||
-    !Number.isSafeInteger(skip)
-  ) {
-    return res.status(400).json({
-      success: false,
-      message: "Invalid pagination parameters.",
-    });
+    throw error;
   }
+
+  const { page, limit, skip } = pagination;
 
   const filter = { userId };
 
   const [orders, total] = await Promise.all([
     dbOrder
       .find(filter)
-      .sort({ createdAt: -1, _id: -1 })
+      .sort({
+        createdAt: -1,
+        _id: -1,
+      })
       .skip(skip)
       .limit(limit)
       .lean(),
@@ -438,9 +498,10 @@ const getMyOrders = async (req, res) => {
     dbOrder.countDocuments(filter),
   ]);
 
-  res.json({
+  return res.json({
     success: true,
     orders: orders.map(formatOrder),
+
     pagination: {
       page,
       limit,
@@ -450,9 +511,225 @@ const getMyOrders = async (req, res) => {
   });
 };
 
+// Get All Orders - Admin
+const getAllOrders = async (req, res) => {
+  const { status = "", search = "" } = req.query;
+
+  let pagination;
+
+  try {
+    pagination = getPagination(req.query, 100);
+  } catch (error) {
+    if (error instanceof OrderError) {
+      return res.status(error.status).json({
+        success: false,
+        message: error.message,
+      });
+    }
+
+    throw error;
+  }
+
+  const { page, limit, skip } = pagination;
+
+  if (
+    typeof status !== "string" ||
+    typeof search !== "string" ||
+    search.length > 100
+  ) {
+    return res.status(400).json({
+      success: false,
+      message: "Invalid query parameters.",
+    });
+  }
+
+  const filter = {};
+
+  // Status Filter
+  if (status.trim()) {
+    const normalizedStatus = status.trim().toUpperCase();
+
+    if (!isValidOrderStatus(normalizedStatus)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid order status.",
+      });
+    }
+
+    filter.status = normalizedStatus;
+  }
+
+  // Search by Order ID
+  if (search.trim()) {
+    const escapedSearch = search.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+    filter.orderId = {
+      $regex: escapedSearch,
+      $options: "i",
+    };
+  }
+
+  const [orders, totalOrders] = await Promise.all([
+    dbOrder
+      .find(filter)
+      .select(
+        "orderId userId shippingAddress.fullName totalInPaise status paymentMethod paymentStatus createdAt -_id",
+      )
+      .sort({
+        createdAt: -1,
+        _id: -1,
+      })
+      .skip(skip)
+      .limit(limit)
+      .lean(),
+
+    dbOrder.countDocuments(filter),
+  ]);
+
+  return res.json({
+    success: true,
+
+    orders: orders.map(formatAdminOrderListItem),
+
+    pagination: {
+      page,
+      limit,
+      total: totalOrders,
+      totalPages: Math.ceil(totalOrders / limit),
+    },
+  });
+};
+
+// Common Order Details - Customer & Admin
+const getMyOrder = async (req, res) => {
+  const userId = req.user?.userId;
+  const userType = req.user?.userType;
+
+  const { orderId } = req.params;
+
+  if (!userId) {
+    return res.status(401).json({
+      success: false,
+      message: "User identity not found.",
+    });
+  }
+
+  const isAdmin = userType === "admin";
+
+  const filter = { orderId };
+
+  // Customer can access only their own order
+  if (!isAdmin) {
+    filter.userId = userId;
+  }
+
+  const order = await dbOrder.findOne(filter).lean();
+
+  if (!order) {
+    return res.status(404).json({
+      success: false,
+      message: "Order not found.",
+    });
+  }
+
+  return res.json({
+    success: true,
+
+    order: isAdmin ? formatAdminOrder(order) : formatOrder(order),
+  });
+};
+
+// Update Order Status - Admin
+const updateOrderStatus = async (req, res) => {
+  const { orderId } = req.params;
+
+  const { status } = req.body || {};
+
+  if (typeof status !== "string") {
+    return res.status(400).json({
+      success: false,
+      message: "Invalid order status.",
+    });
+  }
+
+  const normalizedStatus = status.trim().toUpperCase();
+
+  // Validate Requested Status
+  if (!isValidOrderStatus(normalizedStatus)) {
+    return res.status(400).json({
+      success: false,
+      message: "Invalid order status.",
+    });
+  }
+
+  // Fetch Existing Order
+  const order = await dbOrder.findOne({ orderId }).lean();
+
+  if (!order) {
+    return res.status(404).json({
+      success: false,
+      message: "Order not found.",
+    });
+  }
+
+  // Handle Same Status
+  if (order.status === normalizedStatus) {
+    return res.json({
+      success: true,
+      message: "Order already has this status.",
+      order: formatAdminOrder(order),
+    });
+  }
+
+  const allowedStatuses = ORDER_STATUS_TRANSITIONS.get(order.status) || [];
+
+  // Validate Status Transition
+  if (!allowedStatuses.includes(normalizedStatus)) {
+    return res.status(409).json({
+      success: false,
+
+      message:
+        `Order status cannot be changed from ` +
+        `${order.status} to ${normalizedStatus}.`,
+    });
+  }
+
+  // Update with Concurrency Protection
+  const updatedOrder = await dbOrder.findOneAndUpdate(
+    {
+      orderId,
+      status: order.status,
+    },
+    {
+      $set: {
+        status: normalizedStatus,
+      },
+    },
+    {
+      new: true,
+      runValidators: true,
+    },
+  );
+
+  if (!updatedOrder) {
+    return res.status(409).json({
+      success: false,
+      message: "Order status has changed. Please refresh and try again.",
+    });
+  }
+
+  return res.json({
+    success: true,
+    message: "Order status updated successfully.",
+    order: formatAdminOrder(updatedOrder),
+  });
+};
+
 module.exports = {
-  placeOrder,
-  getMyOrder,
   placeOrderSchema,
+  placeOrder,
   getMyOrders,
+  getAllOrders,
+  getMyOrder,
+  updateOrderStatus,
 };
