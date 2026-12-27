@@ -35,10 +35,27 @@ const productSchema = new mongoose.Schema(
       required: true,
       trim: true,
     },
+
+    stockQuantity: {
+      type: Number,
+      required: true,
+      default: 0,
+      min: 0,
+
+      validate: {
+        validator: Number.isSafeInteger,
+        message: "Stock quantity must be a valid integer.",
+      },
+    },
+
+    isActive: {
+      type: Boolean,
+      default: true,
+    },
   },
   {
     timestamps: true,
   },
 );
 
-module.exports = mongoose.model("Product", productSchema, "products");
+module.exports = mongoose.model("Product", productSchema);

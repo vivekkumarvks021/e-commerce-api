@@ -1,8 +1,9 @@
+const { getStockHistory } = require("../services/inventory.service");
 const productService = require("../services/product.service");
 
 // Add Product
 const addProduct = async (req, res) => {
-  await productService.addProduct(req.body, req.file);
+  await productService.addProduct(req.body, req.file, req.user.userId);
 
   return res.status(201).json({
     success: true,
@@ -12,7 +13,7 @@ const addProduct = async (req, res) => {
 
 // Get All Products
 const getProducts = async (req, res) => {
-  const products = await productService.getProducts(req.query);
+  const products = await productService.getProducts(req.query, req.user);
 
   return res.json({
     success: true,
@@ -24,7 +25,7 @@ const getProducts = async (req, res) => {
 const getSingleProduct = async (req, res) => {
   const { productId } = req.params;
 
-  const product = await productService.getSingleProduct(productId);
+  const product = await productService.getSingleProduct(productId, req.user);
 
   return res.json({
     success: true,
@@ -52,7 +53,44 @@ const deleteProduct = async (req, res) => {
 
   return res.json({
     success: true,
-    message: "Product deleted successfully.",
+    message: "Product deactivated successfully.",
+  });
+};
+
+// Update Product Stock
+const updateProductStock = async (req, res) => {
+  const { productId } = req.params;
+
+  const result = await productService.updateProductStock(
+    productId,
+    req.body,
+    req.user.userId,
+  );
+
+  return res.json({
+    success: true,
+
+    message: result.alreadyApplied
+      ? "Stock adjustment already applied."
+      : "Product stock updated successfully.",
+
+    product: result.product,
+
+    alreadyApplied: result.alreadyApplied,
+  });
+};
+
+// Get Product Stock History - Admin
+const getProductStockHistory = async (req, res) => {
+  const { productId } = req.params;
+
+  const result = await getStockHistory(productId, req.query, req.user);
+
+  return res.json({
+    success: true,
+    product: result.product,
+    movements: result.movements,
+    pagination: result.pagination,
   });
 };
 
@@ -62,4 +100,6 @@ module.exports = {
   getSingleProduct,
   updateProduct,
   deleteProduct,
+  updateProductStock,
+  getProductStockHistory,
 };

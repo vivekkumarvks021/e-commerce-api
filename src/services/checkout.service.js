@@ -1,9 +1,8 @@
 const mongoose = require("mongoose");
+const { randomUUID } = require("node:crypto");
 
 const Order = require("../models/order.model");
-
 const Cart = require("../models/cart.model");
-
 const Product = require("../models/product.model");
 
 const AppError = require("../utils/appError");
@@ -17,6 +16,13 @@ const {
 } = require("../utils/order.utils");
 
 const { formatOrder } = require("../utils/order.mapper");
+
+const { applyStockMovement } = require("./inventory.service");
+
+const {
+  STOCK_MOVEMENT_TYPES,
+  INVENTORY_STATUS,
+} = require("../constants/inventory.constants");
 
 // Normalize Shipping Address
 const normalizeAddress = (shippingAddress) => ({
@@ -37,6 +43,150 @@ const normalizeAddress = (shippingAddress) => ({
   country: shippingAddress.country,
 });
 
+// Validate Checkout Stock
+const validateCheckoutStock = (cartProducts, productMap) => {
+  const unavailableProductIds = [];
+
+  const stockConflicts = [];
+
+  for (const cartItem of cartProducts) {
+    const product = productMap.get(cartItem.productId);
+
+    const quantity = Number(cartItem.quantity);
+
+    // Validate Quantity
+    if (!Number.isSafeInteger(quantity) || quantity < 1) {
+      throw new AppError("Invalid product quantity.", 409);
+    }
+
+    // Validate Product Availability
+    if (!product || product.isActive === false) {
+      unavailableProductIds.push(cartItem.productId);
+
+      continue;
+    }
+
+    // Get Current Available Stock
+    const availableQuantity =
+      Number.isSafeInteger(product.stockQuantity) && product.stockQuantity >= 0
+        ? product.stockQuantity
+        : 0;
+
+    // Validate Requested Quantity
+    if (quantity > availableQuantity) {
+      stockConflicts.push({
+        productId: product.productId,
+
+        title: product.title,
+
+        requestedQuantity: quantity,
+
+        availableQuantity,
+      });
+    }
+  }
+
+  // Handle Availability & Stock Conflicts
+  if (unavailableProductIds.length > 0 || stockConflicts.length > 0) {
+    const hasUnavailableProducts = unavailableProductIds.length > 0;
+
+    throw new AppError(
+      hasUnavailableProducts
+        ? "One or more products are unavailable."
+        : "One or more products have insufficient stock.",
+
+      409,
+
+      {
+        code: hasUnavailableProducts
+          ? "PRODUCT_UNAVAILABLE"
+          : "INSUFFICIENT_STOCK",
+
+        unavailableProductIds,
+
+        stockConflicts,
+      },
+    );
+  }
+};
+
+// Deduct Order Inventory
+const deductOrderInventory = async ({ items, orderId, userId, session }) => {
+  // Use Consistent Product Update Order
+  const sortedItems = [...items].sort((a, b) =>
+    a.productId.localeCompare(b.productId),
+  );
+
+  for (const item of sortedItems) {
+    try {
+      await applyStockMovement({
+        productId: item.productId,
+
+        movementType: STOCK_MOVEMENT_TYPES.ORDER_PLACED,
+
+        quantityChange: -item.quantity,
+
+        referenceId: orderId,
+
+        performedBy: userId,
+
+        session,
+      });
+    } catch (error) {
+      const details = error.publicDetails;
+
+      // Normalize Stock Conflict Response
+      if (error instanceof AppError && details?.code === "INSUFFICIENT_STOCK") {
+        throw new AppError(
+          "One or more products have insufficient stock.",
+
+          409,
+
+          {
+            code: "INSUFFICIENT_STOCK",
+
+            unavailableProductIds: [],
+
+            stockConflicts: [
+              {
+                productId: item.productId,
+
+                title: item.title,
+
+                requestedQuantity: item.quantity,
+
+                availableQuantity: details.availableQuantity,
+              },
+            ],
+          },
+        );
+      }
+
+      // Normalize Unavailable Product Response
+      if (
+        error instanceof AppError &&
+        (details?.code === "PRODUCT_UNAVAILABLE" || error.statusCode === 404)
+      ) {
+        throw new AppError(
+          "One or more products are unavailable.",
+
+          409,
+
+          {
+            code: "PRODUCT_UNAVAILABLE",
+
+            unavailableProductIds: [item.productId],
+
+            stockConflicts: [],
+          },
+        );
+      }
+
+      throw error;
+    }
+  }
+};
+
 // Place Order
 const placeOrder = async (userId, payload) => {
   validateUserId(userId);
@@ -53,6 +203,7 @@ const placeOrder = async (userId, payload) => {
 
   const normalizedExpectedProducts = normalizeProducts(expectedProducts);
 
+  // Generate Request Hash
   const requestHash = generateRequestHash({
     paymentMethod,
 
@@ -62,6 +213,9 @@ const placeOrder = async (userId, payload) => {
 
     expectedTotalInPaise,
   });
+
+  // Generate Order ID
+  const orderId = `ORD-${randomUUID()}`;
 
   const session = await mongoose.startSession();
 
@@ -74,6 +228,7 @@ const placeOrder = async (userId, payload) => {
       // Prevent Duplicate Order
       const existingOrder = await Order.findOne({
         userId,
+
         checkoutRequestId,
       }).session(session);
 
@@ -130,19 +285,14 @@ const placeOrder = async (userId, payload) => {
         products.map((product) => [product.productId, product]),
       );
 
+      // Validate Current Stock
+      validateCheckoutStock(cart.products, productMap);
+
       // Prepare Order Item Snapshots
       const items = cart.products.map((cartItem) => {
         const product = productMap.get(cartItem.productId);
 
-        if (!product) {
-          throw new AppError("One or more products are unavailable.", 409);
-        }
-
         const quantity = Number(cartItem.quantity);
-
-        if (!Number.isSafeInteger(quantity) || quantity < 1) {
-          throw new AppError("Invalid product quantity.", 409);
-        }
 
         const unitPriceInPaise = convertPriceToPaise(product.price);
 
@@ -189,10 +339,20 @@ const placeOrder = async (userId, payload) => {
         );
       }
 
+      // Deduct Inventory & Create Stock Ledger
+      await deductOrderInventory({
+        items,
+        orderId,
+        userId,
+        session,
+      });
+
       // Create Order
       const orders = await Order.create(
         [
           {
+            orderId,
+
             userId,
 
             checkoutRequestId,
@@ -215,29 +375,37 @@ const placeOrder = async (userId, payload) => {
 
             status: "PLACED",
 
+            inventoryStatus: INVENTORY_STATUS.DEDUCTED,
+
             statusHistory: [
               {
                 status: "PLACED",
+
                 updatedAt: new Date(),
+
                 updatedBy: userId,
               },
             ],
           },
         ],
-        { session },
+        {
+          session,
+        },
       );
 
       createdOrder = orders[0];
 
       // Clear User Cart
-      await Cart.updateOne(
+      const cartUpdate = await Cart.updateOne(
         {
           _id: cart._id,
+
           userId,
         },
         {
           $set: {
             products: [],
+
             date: new Date(),
           },
         },
@@ -245,6 +413,10 @@ const placeOrder = async (userId, payload) => {
           session,
         },
       );
+
+      if (!cartUpdate.matchedCount) {
+        throw new AppError("Unable to clear the current user cart.", 409);
+      }
     });
 
     return {
@@ -257,6 +429,7 @@ const placeOrder = async (userId, payload) => {
     if (error.code === 11000) {
       const existingOrder = await Order.findOne({
         userId,
+
         checkoutRequestId,
       });
 

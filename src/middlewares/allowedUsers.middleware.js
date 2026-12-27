@@ -2,17 +2,16 @@ const { requireAuth } = require("./auth.middleware");
 
 const AppError = require("../utils/appError");
 
-const allowedUsers = (...roles) => [
-  // Authentication
-  requireAuth,
-
-  // Authorization
-  (req, res, next) => {
+// Authorization Middleware
+const checkUserRole = (...roles) => {
+  return (req, res, next) => {
+    // Validate Authenticated User
     if (!req.user?.userId) {
       throw new AppError("Unauthorized access.", 401);
     }
 
-    if (roles.length && !roles.includes(req.user.userType)) {
+    // Validate User Role
+    if (roles.length > 0 && !roles.includes(req.user.userType)) {
       throw new AppError(
         "You do not have permission to access this resource.",
         403,
@@ -20,7 +19,13 @@ const allowedUsers = (...roles) => [
     }
 
     next();
-  },
-];
+  };
+};
 
-module.exports = { allowedUsers };
+// Authentication + Authorization Middleware
+const allowedUsers = (...roles) => [requireAuth, checkUserRole(...roles)];
+
+module.exports = {
+  allowedUsers,
+  checkUserRole,
+};

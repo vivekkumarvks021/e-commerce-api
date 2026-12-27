@@ -1,7 +1,6 @@
 const { randomUUID } = require("node:crypto");
 
 const Cart = require("../models/cart.model");
-
 const Product = require("../models/product.model");
 
 const AppError = require("../utils/appError");
@@ -11,6 +10,26 @@ const validateUserId = (userId) => {
   if (!userId) {
     throw new AppError("User identity not found.", 401);
   }
+};
+
+// Check Product Availability
+const isProductAvailable = (product) => {
+  return !!product && product.isActive !== false;
+};
+
+// Get Available Stock
+const getAvailableStock = (product) => {
+  if (!isProductAvailable(product)) {
+    return 0;
+  }
+
+  const stockQuantity = product.stockQuantity;
+
+  if (!Number.isSafeInteger(stockQuantity) || stockQuantity < 0) {
+    return 0;
+  }
+
+  return stockQuantity;
 };
 
 // Fetch Product Details
@@ -24,10 +43,25 @@ const getProductMap = async (productIds) => {
       $in: productIds,
     },
   })
-    .select("productId title price description category productImage -_id")
+    .select(
+      "productId title price description category productImage stockQuantity isActive -_id",
+    )
     .lean();
 
   return new Map(products.map((product) => [product.productId, product]));
+};
+
+// Format Stock Conflict
+const formatStockConflict = (product, requestedQuantity) => {
+  return {
+    productId: product.productId,
+
+    title: product.title,
+
+    requestedQuantity,
+
+    availableQuantity: getAvailableStock(product),
+  };
 };
 
 // Format Cart Response
@@ -36,25 +70,47 @@ const formatCart = (cart, productMap) => {
 
   const unavailableProductIds = [];
 
+  const stockConflicts = [];
+
   for (const item of cart.products) {
     const product = productMap.get(item.productId);
 
+    // Permanently Deleted Product
     if (!product) {
       unavailableProductIds.push(item.productId);
 
       continue;
     }
 
+    const quantity = Number(item.quantity);
+
+    const availableQuantity = getAvailableStock(product);
+
+    // Inactive Product
+    if (!isProductAvailable(product)) {
+      unavailableProductIds.push(item.productId);
+    }
+
+    // Check Current Stock Availability
+    if (quantity > availableQuantity) {
+      stockConflicts.push(formatStockConflict(product, quantity));
+    }
+
+    // Preserve Existing Cart Item
     items.push({
       product,
-      quantity: Number(item.quantity),
+      quantity,
     });
   }
 
   return {
     cartId: cart.cartId,
+
     items,
+
     unavailableProductIds,
+
+    stockConflicts,
   };
 };
 
@@ -72,6 +128,7 @@ const getMyCart = async (userId) => {
       cartId: null,
       items: [],
       unavailableProductIds: [],
+      stockConflicts: [],
     };
   }
 
@@ -82,26 +139,91 @@ const getMyCart = async (userId) => {
   return formatCart(cart, productMap);
 };
 
+// Validate Requested Cart Products
+const validateCartProducts = (products, productMap, existingCart) => {
+  // Existing Product Quantities
+  const existingQuantityMap = new Map(
+    (existingCart?.products ?? []).map((item) => [
+      item.productId,
+      Number(item.quantity),
+    ]),
+  );
+
+  const unavailableProductIds = [];
+
+  const stockConflicts = [];
+
+  for (const item of products) {
+    const { productId, quantity } = item;
+
+    const product = productMap.get(productId);
+
+    const existingQuantity = existingQuantityMap.get(productId) ?? 0;
+
+    // Allow Existing Quantity or Reduction
+    if (quantity <= existingQuantity) {
+      continue;
+    }
+
+    // Prevent Adding Unavailable Products
+    if (!isProductAvailable(product)) {
+      unavailableProductIds.push(productId);
+
+      continue;
+    }
+
+    // Validate Increased Quantity Against Stock
+    const availableQuantity = getAvailableStock(product);
+
+    if (quantity > availableQuantity) {
+      stockConflicts.push(formatStockConflict(product, quantity));
+    }
+  }
+
+  // Handle Unavailable Products & Stock Conflicts
+  if (unavailableProductIds.length > 0 || stockConflicts.length > 0) {
+    const hasUnavailableProducts = unavailableProductIds.length > 0;
+
+    throw new AppError(
+      hasUnavailableProducts
+        ? "One or more products are unavailable."
+        : "One or more products have insufficient stock.",
+
+      409,
+
+      {
+        code: hasUnavailableProducts
+          ? "PRODUCT_UNAVAILABLE"
+          : "INSUFFICIENT_STOCK",
+
+        unavailableProductIds,
+
+        stockConflicts,
+      },
+    );
+  }
+};
+
 // Create Or Update Current User Cart
 const saveMyCart = async (userId, payload) => {
   validateUserId(userId);
 
   const { products } = payload;
 
+  // Fetch Existing Cart
+  const existingCart = await Cart.findOne({
+    userId,
+  })
+    .select("products -_id")
+    .lean();
+
+  // Fetch Requested Products
   const productIds = products.map((item) => item.productId);
 
   const productMap = await getProductMap(productIds);
 
-  // Validate Product Existence
-  const unavailableProductIds = productIds.filter(
-    (productId) => !productMap.has(productId),
-  );
-
-  if (unavailableProductIds.length > 0) {
-    throw new AppError("One or more products are unavailable.", 409, {
-      unavailableProductIds,
-    });
-  }
+  // Validate Product Availability & Quantity
+  validateCartProducts(products, productMap, existingCart);
 
   // Create Or Update Cart
   const cart = await Cart.findOneAndUpdate(

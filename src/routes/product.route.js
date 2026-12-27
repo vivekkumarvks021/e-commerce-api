@@ -1,12 +1,19 @@
 const express = require("express");
 
-const { allowedUsers } = require("../middlewares/allowedUsers.middleware");
+const {
+  allowedUsers,
+  checkUserRole,
+} = require("../middlewares/allowedUsers.middleware");
 
 const { validate } = require("../middlewares/validation.middleware");
 
 const { uploadProductImage } = require("../middlewares/upload.middleware");
 
-const { productSchema } = require("../validators/product.validator");
+const {
+  productSchema,
+  createProductSchema,
+  updateStockSchema,
+} = require("../validators/product.validator");
 
 const {
   addProduct,
@@ -14,37 +21,51 @@ const {
   getSingleProduct,
   updateProduct,
   deleteProduct,
+  updateProductStock,
+  getProductStockHistory,
 } = require("../controllers/product.controller");
 
 const productRouter = express.Router();
 
+// Authentication & Authorization
+productRouter.use(allowedUsers("admin", "user"));
+
 // Customer & Admin Routes
-productRouter.get("/", allowedUsers("admin", "user"), getProducts);
+productRouter.get("/", getProducts);
 
-productRouter.get(
-  "/:productId",
-  allowedUsers("admin", "user"),
-  getSingleProduct,
-);
+productRouter.get("/:productId", getSingleProduct);
 
-// Admin Only Routes
+// Admin Only Access
+productRouter.use(checkUserRole("admin"));
+
+// Get Product Stock History
+productRouter.get("/:productId/stock-history", getProductStockHistory);
+
+// Add Product
 productRouter.post(
   "/",
-  allowedUsers("admin"),
   uploadProductImage,
-  validate(productSchema),
+  validate(createProductSchema),
   addProduct,
 );
 
+// Update Product Details
 productRouter.put(
   "/:productId",
-  allowedUsers("admin"),
   uploadProductImage,
   validate(productSchema),
   updateProduct,
 );
 
-productRouter.delete("/:productId", allowedUsers("admin"), deleteProduct);
+// Update Product Stock
+productRouter.patch(
+  "/:productId/stock",
+  validate(updateStockSchema),
+  updateProductStock,
+);
+
+// Soft Delete Product
+productRouter.delete("/:productId", deleteProduct);
 
 module.exports = {
   productRouter,

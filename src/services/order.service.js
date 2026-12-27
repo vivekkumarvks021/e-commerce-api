@@ -1,8 +1,17 @@
+const mongoose = require("mongoose");
+
 const Order = require("../models/order.model");
 
 const AppError = require("../utils/appError");
 
 const { ORDER_STATUS_TRANSITIONS } = require("../constants/order.constants");
+
+const {
+  STOCK_MOVEMENT_TYPES,
+  INVENTORY_STATUS,
+} = require("../constants/inventory.constants");
+
+const { applyStockMovement } = require("./inventory.service");
 
 const { getPagination } = require("../utils/pagination");
 
@@ -165,6 +174,7 @@ const applyOrderStatusUpdate = (
   updateData,
   userId,
   now = new Date(),
+  session = null,
 ) => {
   return Order.findOneAndUpdate(
     filter,
@@ -183,9 +193,182 @@ const applyOrderStatusUpdate = (
     },
     {
       new: true,
+
       runValidators: true,
+
+      ...(session ? { session } : {}),
     },
   ).lean();
+};
+
+// Restore Order Inventory
+const restoreOrderInventory = async ({ order, userId, session }) => {
+  // Consistent Product Update Order
+  const sortedItems = [...order.items].sort((a, b) =>
+    a.productId.localeCompare(b.productId),
+  );
+
+  for (const item of sortedItems) {
+    await applyStockMovement({
+      productId: item.productId,
+
+      movementType: STOCK_MOVEMENT_TYPES.ORDER_CANCELLED,
+
+      quantityChange: item.quantity,
+
+      referenceId: order.orderId,
+
+      performedBy: userId,
+
+      session,
+    });
+  }
+};
+
+// Common Order Cancellation
+const cancelOrder = async ({ orderId, userId, isAdmin = false }) => {
+  validateUserId(userId);
+
+  const session = await mongoose.startSession();
+
+  let result;
+
+  try {
+    await session.withTransaction(async () => {
+      const filter = {
+        orderId,
+      };
+
+      // Customer Ownership Check
+      if (!isAdmin) {
+        filter.userId = userId;
+      }
+
+      // Fetch Existing Order
+      const order = await Order.findOne(filter).session(session).lean();
+
+      if (!order) {
+        throw new AppError("Order not found.", 404);
+      }
+
+      // Prevent Duplicate Cancellation
+      if (order.status === "CANCELLED") {
+        result = {
+          alreadyCancelled: true,
+
+          order,
+        };
+
+        return;
+      }
+
+      // Validate Admin Cancellation
+      if (isAdmin) {
+        const allowedStatuses =
+          ORDER_STATUS_TRANSITIONS.get(order.status) || [];
+
+        if (!allowedStatuses.includes("CANCELLED")) {
+          throw new AppError(
+            `Order cannot be cancelled from ${order.status} status.`,
+            409,
+          );
+        }
+      } else {
+        // Validate Customer Cancellation
+        if (!canCustomerCancel(order)) {
+          throw new AppError("This order can no longer be cancelled.", 409);
+        }
+      }
+
+      // Validate Payment Status
+      if (order.paymentMethod !== "COD" || order.paymentStatus !== "PENDING") {
+        throw new AppError("This order cannot be cancelled.", 409);
+      }
+
+      // Handle Legacy Orders
+      const inventoryStatus =
+        order.inventoryStatus ?? INVENTORY_STATUS.NOT_TRACKED;
+
+      // Validate Inventory State
+      if (
+        ![INVENTORY_STATUS.NOT_TRACKED, INVENTORY_STATUS.DEDUCTED].includes(
+          inventoryStatus,
+        )
+      ) {
+        throw new AppError("Invalid order inventory status.", 409);
+      }
+
+      const shouldRestoreStock = inventoryStatus === INVENTORY_STATUS.DEDUCTED;
+
+      const now = new Date();
+
+      // Prepare Cancellation Data
+      const updateData = {
+        status: "CANCELLED",
+
+        paymentStatus: "CANCELLED",
+
+        inventoryStatus: shouldRestoreStock
+          ? INVENTORY_STATUS.RESTORED
+          : INVENTORY_STATUS.NOT_TRACKED,
+      };
+
+      // Atomic Order Cancellation
+      const updatedOrder = await applyOrderStatusUpdate(
+        {
+          ...filter,
+
+          status: order.status,
+
+          paymentMethod: "COD",
+
+          paymentStatus: "PENDING",
+
+          inventoryStatus: shouldRestoreStock
+            ? INVENTORY_STATUS.DEDUCTED
+            : {
+                $in: [INVENTORY_STATUS.NOT_TRACKED, null],
+              },
+        },
+
+        updateData,
+
+        userId,
+
+        now,
+
+        session,
+      );
+
+      if (!updatedOrder) {
+        throw new AppError(
+          "Order details have changed. Please refresh and try again.",
+          409,
+        );
+      }
+
+      // Restore Previously Deducted Inventory
+      if (shouldRestoreStock) {
+        await restoreOrderInventory({
+          order,
+
+          userId,
+
+          session,
+        });
+      }
+
+      result = {
+        alreadyCancelled: false,
+
+        order: updatedOrder,
+      };
+    });
+
+    return result;
+  } finally {
+    await session.endSession();
+  }
 };
 
 // Update Order Status - Admin
@@ -204,6 +387,25 @@ const updateOrderStatus = async (currentUser, orderId, payload) => {
 
   if (!isValidOrderStatus(normalizedStatus)) {
     throw new AppError("Invalid order status.", 400);
+  }
+
+  // Handle Order Cancellation Separately
+  if (normalizedStatus === "CANCELLED") {
+    const result = await cancelOrder({
+      orderId,
+
+      userId,
+
+      isAdmin: true,
+    });
+
+    return {
+      message: result.alreadyCancelled
+        ? "Order already cancelled."
+        : "Order cancelled successfully.",
+
+      order: formatAdminOrder(result.order),
+    };
   }
 
   // Fetch Existing Order
@@ -289,60 +491,20 @@ const updateOrderStatus = async (currentUser, orderId, payload) => {
 const cancelMyOrder = async (userId, orderId) => {
   validateUserId(userId);
 
-  // Customer Ownership Check
-  const order = await Order.findOne({
+  const result = await cancelOrder({
     orderId,
+
     userId,
-  }).lean();
 
-  if (!order) {
-    throw new AppError("Order not found.", 404);
-  }
-
-  // Prevent Duplicate Cancellation
-  if (order.status === "CANCELLED") {
-    return {
-      message: "Order already cancelled.",
-
-      order: formatOrder(order),
-    };
-  }
-
-  // Validate Cancellation
-  if (!canCustomerCancel(order)) {
-    throw new AppError("This order can no longer be cancelled.", 409);
-  }
-
-  // Cancel Order Atomically
-  const updatedOrder = await applyOrderStatusUpdate(
-    {
-      orderId,
-
-      userId,
-
-      status: order.status,
-
-      paymentMethod: "COD",
-
-      paymentStatus: "PENDING",
-    },
-    {
-      status: "CANCELLED",
-    },
-    userId,
-  );
-
-  if (!updatedOrder) {
-    throw new AppError(
-      "Order details have changed. Please refresh and try again.",
-      409,
-    );
-  }
+    isAdmin: false,
+  });
 
   return {
-    message: "Order cancelled successfully.",
+    message: result.alreadyCancelled
+      ? "Order already cancelled."
+      : "Order cancelled successfully.",
 
-    order: formatOrder(updatedOrder),
+    order: formatOrder(result.order),
   };
 };
 
@@ -413,6 +575,7 @@ const confirmOrderPayment = async (currentUser, orderId) => {
     },
     {
       new: true,
+
       runValidators: true,
     },
   ).lean();

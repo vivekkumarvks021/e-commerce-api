@@ -7,6 +7,7 @@ const {
   PAYMENT_METHODS,
   PAYMENT_STATUSES,
 } = require("../constants/order.constants");
+const { INVENTORY_STATUS } = require("../constants/inventory.constants");
 
 const { Schema } = mongoose;
 
@@ -240,6 +241,12 @@ const orderSchema = new Schema(
     shipment: {
       type: shipmentSchema,
       default: undefined,
+    },
+    inventoryStatus: {
+      type: String,
+      enum: Object.values(INVENTORY_STATUS),
+      default: INVENTORY_STATUS.NOT_TRACKED,
+      required: true,
     },
   },
   {

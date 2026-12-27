@@ -111,6 +111,9 @@ const productsByCategories = async (category) => {
 
   return Product.find({
     category: categoryName,
+    isActive: {
+      $ne: false,
+    },
   })
     .collation({
       locale: "en",

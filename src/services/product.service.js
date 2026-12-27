@@ -1,6 +1,8 @@
+const mongoose = require("mongoose");
 const { randomUUID } = require("node:crypto");
 
 const Product = require("../models/product.model");
+const StockLedger = require("../models/stockLedger.model");
 
 const AppError = require("../utils/appError");
 
@@ -8,9 +10,19 @@ const { validateCategory } = require("./category.service");
 
 const { saveProductImage, removeNewImage } = require("./imageStorage.service");
 
+const { applyStockMovement } = require("./inventory.service");
+
+const { STOCK_MOVEMENT_TYPES } = require("../constants/inventory.constants");
+
 // Add Product
-const addProduct = async (payload, file) => {
-  const { title, price, description, category: rawCategory } = payload;
+const addProduct = async (payload, file, userId) => {
+  const {
+    title,
+    price,
+    description,
+    category: rawCategory,
+    stockQuantity = 0,
+  } = payload;
 
   const category = await validateCategory(rawCategory);
 
@@ -18,34 +30,116 @@ const addProduct = async (payload, file) => {
     throw new AppError("Product image is required.", 400);
   }
 
+  if (!userId) {
+    throw new AppError("User identity not found.", 401);
+  }
+
+  if (!Number.isSafeInteger(stockQuantity) || stockQuantity < 0) {
+    throw new AppError("Invalid stock quantity.", 400);
+  }
+
   const productId = `product-${randomUUID()}`;
 
-  const productImage = await saveProductImage(file);
+  const session = await mongoose.startSession();
+
+  let productImage = null;
 
   try {
-    await Product.create({
-      productId,
-      title,
-      price,
-      description,
-      category,
-      productImage,
+    // Save Product Image
+    productImage = await saveProductImage(file);
+
+    await session.withTransaction(async () => {
+      // Create Product with Zero Stock
+      await Product.create(
+        [
+          {
+            productId,
+            title,
+            price,
+            description,
+            category,
+            productImage,
+            stockQuantity: 0,
+            isActive: true,
+          },
+        ],
+        {
+          session,
+        },
+      );
+
+      // Initialize Product Stock
+      if (stockQuantity > 0) {
+        await applyStockMovement({
+          productId,
+
+          movementType: STOCK_MOVEMENT_TYPES.INITIAL_STOCK,
+
+          quantityChange: stockQuantity,
+
+          referenceId: productId,
+
+          performedBy: userId,
+
+          session,
+        });
+      }
     });
   } catch (error) {
-    await removeNewImage(productImage);
+    // Preserve Image if Transaction Commit is Uncertain
+    const uncertainCommit = error.hasErrorLabel?.(
+      "UnknownTransactionCommitResult",
+    );
+
+    // Cleanup Image on Confirmed Failure
+    if (!uncertainCommit) {
+      await removeNewImage(productImage);
+    }
 
     throw error;
+  } finally {
+    await session.endSession();
   }
 };
 
 // Get All Products
-const getProducts = async (queryParams) => {
+// Get All Products
+const getProducts = async (queryParams, currentUser) => {
   const sort = queryParams.sort === "desc" ? -1 : 1;
 
-  const query = Product.find().sort({
+  const { status = "active" } = queryParams;
+
+  const isAdmin = currentUser?.userType === "admin";
+
+  // Validate Product Status
+  if (!["active", "inactive", "all"].includes(status)) {
+    throw new AppError("Invalid product status.", 400);
+  }
+
+  // Only Admin Can Access Inactive Products
+  if (!isAdmin && status !== "active") {
+    throw new AppError(
+      "You do not have permission to access inactive products.",
+      403,
+    );
+  }
+
+  const filter = {};
+
+  // Prepare Product Filter
+  if (status === "active") {
+    filter.isActive = {
+      $ne: false,
+    };
+  } else if (status === "inactive") {
+    filter.isActive = false;
+  }
+
+  const query = Product.find(filter).sort({
     _id: sort,
   });
 
+  // Validate Limit
   if (queryParams.limit !== undefined) {
     const rawLimit = queryParams.limit;
 
@@ -68,10 +162,18 @@ const getProducts = async (queryParams) => {
 };
 
 // Get Single Product
-const getSingleProduct = async (productId) => {
-  return Product.find({
+const getSingleProduct = async (productId, currentUser) => {
+  const filter = {
     productId,
-  }).lean();
+  };
+
+  if (currentUser?.userType !== "admin") {
+    filter.isActive = {
+      $ne: false,
+    };
+  }
+
+  return Product.find(filter).lean();
 };
 
 // Update Product
@@ -120,13 +222,129 @@ const updateProduct = async (productId, payload, file) => {
 };
 
 // Delete Product
+// Soft Delete Product
 const deleteProduct = async (productId) => {
-  const result = await Product.deleteOne({
-    productId,
-  });
+  const result = await Product.updateOne(
+    {
+      productId,
+    },
+    {
+      $set: {
+        isActive: false,
+      },
+    },
+  );
 
-  if (!result.deletedCount) {
+  if (!result.matchedCount) {
     throw new AppError("Product not found.", 404);
+  }
+};
+
+// Validate Existing Stock Adjustment
+const formatExistingAdjustment = (record, productId, payload, userId) => {
+  const { adjustment, reason } = payload;
+
+  if (
+    record.productId !== productId ||
+    record.quantityChange !== adjustment ||
+    record.performedBy !== userId ||
+    record.reason !== reason
+  ) {
+    throw new AppError(
+      "Stock adjustment request ID has already been used.",
+      409,
+    );
+  }
+
+  return {
+    alreadyApplied: true,
+
+    product: {
+      productId: record.productId,
+
+      stockQuantity: record.stockAfter,
+    },
+  };
+};
+
+// Update Product Stock
+const updateProductStock = async (productId, payload, userId) => {
+  const { adjustmentRequestId, adjustment, reason } = payload;
+
+  const referenceId = adjustmentRequestId.toLowerCase();
+
+  const session = await mongoose.startSession();
+
+  const adjustmentFilter = {
+    referenceId,
+
+    movementType: STOCK_MOVEMENT_TYPES.ADMIN_ADJUSTMENT,
+  };
+
+  let result;
+
+  try {
+    await session.withTransaction(async () => {
+      // Prevent Duplicate Adjustment
+      const existingAdjustment = await StockLedger.findOne(adjustmentFilter)
+        .session(session)
+        .lean();
+
+      if (existingAdjustment) {
+        result = formatExistingAdjustment(
+          existingAdjustment,
+          productId,
+          payload,
+          userId,
+        );
+
+        return;
+      }
+
+      // Apply Stock Adjustment
+      const movement = await applyStockMovement({
+        productId,
+
+        movementType: STOCK_MOVEMENT_TYPES.ADMIN_ADJUSTMENT,
+
+        quantityChange: adjustment,
+
+        referenceId,
+
+        performedBy: userId,
+
+        reason,
+
+        session,
+      });
+
+      result = {
+        alreadyApplied: false,
+
+        product: movement.product,
+      };
+    });
+
+    return result;
+  } catch (error) {
+    // Handle Concurrent Duplicate Requests
+    if (error.code === 11000) {
+      const existingAdjustment =
+        await StockLedger.findOne(adjustmentFilter).lean();
+
+      if (existingAdjustment) {
+        return formatExistingAdjustment(
+          existingAdjustment,
+          productId,
+          payload,
+          userId,
+        );
+      }
+    }
+
+    throw error;
+  } finally {
+    await session.endSession();
   }
 };
 
@@ -136,4 +354,5 @@ module.exports = {
   getSingleProduct,
   updateProduct,
   deleteProduct,
+  updateProductStock,
 };
