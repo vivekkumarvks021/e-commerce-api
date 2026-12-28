@@ -1,0 +1,8 @@
+const ADDRESS_TYPES = ["HOME", "WORK", "OTHER"];
+
+const MAX_SAVED_ADDRESSES = 10;
+
+module.exports = {
+  ADDRESS_TYPES,
+  MAX_SAVED_ADDRESSES,
+};
