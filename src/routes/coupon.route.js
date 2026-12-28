@@ -20,6 +20,7 @@ const {
 const {
   validateCoupon,
   createCoupon,
+  getCouponSummary,
   getCoupons,
   getCouponById,
   updateCoupon,
@@ -36,6 +37,9 @@ couponRouter.post("/validate", validate(validateCouponSchema), validateCoupon);
 
 // Admin Only Access
 couponRouter.use(checkUserRole("admin"));
+
+// Get Coupon Summary
+couponRouter.get("/admin/summary", getCouponSummary);
 
 // Get All Coupons
 couponRouter.get("/admin", getCoupons);

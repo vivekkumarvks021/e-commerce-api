@@ -30,6 +30,17 @@ const createCoupon = async (req, res) => {
   });
 };
 
+// Get Coupon Summary - Admin
+const getCouponSummary = async (req, res) => {
+  const summary = await couponService.getCouponSummary(req.user);
+
+  return res.json({
+    success: true,
+
+    summary,
+  });
+};
+
 // Get All Coupons
 const getCoupons = async (req, res) => {
   const result = await couponService.getCoupons(req.user, req.query);
@@ -98,9 +109,16 @@ const updateCouponStatus = async (req, res) => {
 
 module.exports = {
   validateCoupon,
+
   createCoupon,
+
+  getCouponSummary,
+
   getCoupons,
+
   getCouponById,
+
   updateCoupon,
+
   updateCouponStatus,
 };

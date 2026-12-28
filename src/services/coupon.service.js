@@ -18,6 +18,31 @@ const validateAdmin = (currentUser) => {
   }
 };
 
+// Common Active Coupon Filter
+const getActiveCouponFilter = (now = new Date()) => ({
+  isActive: true,
+
+  startsAt: {
+    $lte: now,
+  },
+
+  expiresAt: {
+    $gt: now,
+  },
+
+  $or: [
+    {
+      usageLimit: null,
+    },
+
+    {
+      $expr: {
+        $lt: ["$usedCount", "$usageLimit"],
+      },
+    },
+  ],
+});
+
 // Prepare Editable Coupon Fields
 const prepareCouponData = (payload) => ({
   description: payload.description?.trim() ?? "",
@@ -40,9 +65,7 @@ const prepareCouponData = (payload) => ({
 });
 
 // Format Coupon Response
-const formatCoupon = (coupon) => {
-  const now = new Date();
-
+const formatCoupon = (coupon, now = new Date()) => {
   let status;
 
   if (!coupon.isActive) {
@@ -52,7 +75,7 @@ const formatCoupon = (coupon) => {
   } else if (now >= coupon.expiresAt) {
     status = "EXPIRED";
   } else if (
-    coupon.usageLimit !== null &&
+    coupon.usageLimit != null &&
     coupon.usedCount >= coupon.usageLimit
   ) {
     status = "EXHAUSTED";
@@ -136,6 +159,55 @@ const createCoupon = async (currentUser, payload) => {
   }
 };
 
+// Get Coupon Summary - Admin
+const getCouponSummary = async (currentUser) => {
+  validateAdmin(currentUser);
+
+  const now = new Date();
+
+  const [result] = await Coupon.aggregate([
+    {
+      $facet: {
+        // Calculate Total Coupons And Redemptions
+        summary: [
+          {
+            $group: {
+              _id: null,
+
+              totalCoupons: {
+                $sum: 1,
+              },
+
+              totalRedemptions: {
+                $sum: "$usedCount",
+              },
+            },
+          },
+        ],
+
+        // Calculate Active Coupons
+        activeCoupons: [
+          {
+            $match: getActiveCouponFilter(now),
+          },
+
+          {
+            $count: "count",
+          },
+        ],
+      },
+    },
+  ]);
+
+  return {
+    totalCoupons: result?.summary?.[0]?.totalCoupons ?? 0,
+
+    activeCoupons: result?.activeCoupons?.[0]?.count ?? 0,
+
+    totalRedemptions: result?.summary?.[0]?.totalRedemptions ?? 0,
+  };
+};
+
 // Get All Coupons
 const getCoupons = async (currentUser, queryParams) => {
   validateAdmin(currentUser);
@@ -175,46 +247,51 @@ const getCoupons = async (currentUser, queryParams) => {
   // Filter By Coupon Status
   switch (normalizedStatus) {
     case "active":
-      filter.isActive = true;
-
-      filter.startsAt = { $lte: now };
-
-      filter.expiresAt = { $gt: now };
-
-      filter.$or = [
-        { usageLimit: null },
-
-        {
-          $expr: {
-            $lt: ["$usedCount", "$usageLimit"],
-          },
-        },
-      ];
+      Object.assign(filter, getActiveCouponFilter(now));
 
       break;
 
     case "inactive":
       filter.isActive = false;
+
       break;
 
     case "scheduled":
       filter.isActive = true;
-      filter.startsAt = { $gt: now };
+
+      filter.startsAt = {
+        $gt: now,
+      };
+
       break;
 
     case "expired":
       filter.isActive = true;
-      filter.expiresAt = { $lte: now };
+
+      filter.startsAt = {
+        $lte: now,
+      };
+
+      filter.expiresAt = {
+        $lte: now,
+      };
+
       break;
 
     case "exhausted":
       filter.isActive = true;
 
-      filter.startsAt = { $lte: now };
+      filter.startsAt = {
+        $lte: now,
+      };
 
-      filter.expiresAt = { $gt: now };
+      filter.expiresAt = {
+        $gt: now,
+      };
 
-      filter.usageLimit = { $ne: null };
+      filter.usageLimit = {
+        $ne: null,
+      };
 
       filter.$expr = {
         $gte: ["$usedCount", "$usageLimit"],
@@ -234,6 +311,7 @@ const getCoupons = async (currentUser, queryParams) => {
 
     filter.code = {
       $regex: escapedSearch,
+
       $options: "i",
     };
   }
@@ -252,7 +330,7 @@ const getCoupons = async (currentUser, queryParams) => {
   ]);
 
   return {
-    coupons: coupons.map(formatCoupon),
+    coupons: coupons.map((coupon) => formatCoupon(coupon, now)),
 
     pagination: {
       page,
@@ -336,6 +414,7 @@ const updateCoupon = async (currentUser, couponId, payload) => {
 
     {
       new: true,
+
       runValidators: true,
     },
   ).lean();
@@ -379,6 +458,7 @@ const updateCouponStatus = async (currentUser, couponId, payload) => {
 
     {
       new: true,
+
       runValidators: true,
     },
   ).lean();
@@ -412,8 +492,14 @@ const updateCouponStatus = async (currentUser, couponId, payload) => {
 
 module.exports = {
   createCoupon,
+
+  getCouponSummary,
+
   getCoupons,
+
   getCouponById,
+
   updateCoupon,
+
   updateCouponStatus,
 };
