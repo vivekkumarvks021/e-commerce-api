@@ -1,0 +1,60 @@
+const express = require("express");
+
+const {
+  allowedUsers,
+  checkUserRole,
+} = require("../middlewares/allowedUsers.middleware");
+
+const { validate } = require("../middlewares/validation.middleware");
+
+const {
+  createCouponSchema,
+  updateCouponSchema,
+  updateCouponStatusSchema,
+} = require("../validators/coupon.validator");
+
+const {
+  createCoupon,
+  getCoupons,
+  getCouponById,
+  updateCoupon,
+  updateCouponStatus,
+} = require("../controllers/coupon.controller");
+
+const couponRouter = express.Router();
+
+// Authentication
+couponRouter.use(allowedUsers("admin", "user"));
+
+// Customer Routes
+// Coupon validation API will be added here.
+
+// Admin Only Access
+couponRouter.use(checkUserRole("admin"));
+
+// Get All Coupons
+couponRouter.get("/admin", getCoupons);
+
+// Create Coupon
+couponRouter.post("/admin", validate(createCouponSchema), createCoupon);
+
+// Get Single Coupon
+couponRouter.get("/admin/:couponId", getCouponById);
+
+// Update Coupon
+couponRouter.put(
+  "/admin/:couponId",
+  validate(updateCouponSchema),
+  updateCoupon,
+);
+
+// Activate Or Deactivate Coupon
+couponRouter.patch(
+  "/admin/:couponId/status",
+  validate(updateCouponStatusSchema),
+  updateCouponStatus,
+);
+
+module.exports = {
+  couponRouter,
+};

@@ -4,19 +4,66 @@ const {
   STOCK_ADJUSTMENT_REASONS,
 } = require("../constants/inventory.constants");
 
-// Product Details Validation
-const productSchema = Yup.object().shape({
-  title: Yup.string().trim().min(3).required(),
+const {
+  isValidProductPrice,
+  parseProductAmountInPaise,
+} = require("../utils/productPricing");
 
-  price: Yup.string()
+// Common Money Validation
+const moneySchema = (message) =>
+  Yup.string()
     .trim()
-    .matches(/^\d+(\.\d{1,2})?$/, "Enter a valid price")
-    .required(),
+    .max(20)
+    .matches(/^\d+(\.\d{1,2})?$/, message)
+    .test(
+      "valid-money",
+      message,
+      (value) => value === undefined || isValidProductPrice(value),
+    );
 
-  description: Yup.string().trim().required(),
+// Product Details Validation
+const productSchema = Yup.object()
+  .shape({
+    title: Yup.string().trim().min(3).required(),
 
-  category: Yup.string().trim().required(),
-});
+    mrp: moneySchema("Enter a valid MRP.").optional(),
+
+    price: moneySchema("Enter a valid selling price.").required(),
+
+    description: Yup.string().trim().required(),
+
+    category: Yup.string().trim().required(),
+  })
+  .test(
+    "validate-product-pricing",
+
+    "Selling price cannot exceed MRP.",
+
+    function (product) {
+      if (!product || product.mrp === undefined) {
+        return true;
+      }
+
+      const priceInPaise = parseProductAmountInPaise(product.price);
+
+      const mrpInPaise = parseProductAmountInPaise(product.mrp);
+
+      // Individual Field Validation Handles Invalid Values
+      if (priceInPaise === null || mrpInPaise === null) {
+        return true;
+      }
+
+      if (priceInPaise > mrpInPaise) {
+        return this.createError({
+          path: "price",
+
+          message: "Selling price cannot exceed MRP.",
+        });
+      }
+
+      return true;
+    },
+  );
 
 // Create Product Validation
 const createProductSchema = productSchema.shape({
@@ -43,6 +90,7 @@ const updateStockSchema = Yup.object()
     reason: Yup.string()
       .oneOf(
         Object.values(STOCK_ADJUSTMENT_REASONS),
+
         "Invalid stock adjustment reason.",
       )
       .required(),

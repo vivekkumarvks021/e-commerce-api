@@ -1,7 +1,9 @@
 const mongoose = require("mongoose");
+
 const { randomUUID } = require("node:crypto");
 
 const Product = require("../models/product.model");
+
 const StockLedger = require("../models/stockLedger.model");
 
 const AppError = require("../utils/appError");
@@ -14,15 +16,33 @@ const { applyStockMovement } = require("./inventory.service");
 
 const { STOCK_MOVEMENT_TYPES } = require("../constants/inventory.constants");
 
+const {
+  normalizeProductPricing,
+  formatProductPricing,
+} = require("../utils/productPricing");
+
 // Add Product
 const addProduct = async (payload, file, userId) => {
   const {
     title,
-    price,
+
+    price: rawPrice,
+
+    mrp: rawMrp,
+
     description,
+
     category: rawCategory,
+
     stockQuantity = 0,
   } = payload;
+
+  // Validate And Normalize Pricing
+  const { price, mrp } = normalizeProductPricing(
+    rawPrice,
+
+    rawMrp,
+  );
 
   const category = await validateCategory(rawCategory);
 
@@ -54,15 +74,25 @@ const addProduct = async (payload, file, userId) => {
         [
           {
             productId,
+
             title,
+
+            mrp,
+
             price,
+
             description,
+
             category,
+
             productImage,
+
             stockQuantity: 0,
+
             isActive: true,
           },
         ],
+
         { session },
       );
 
@@ -155,7 +185,10 @@ const getProducts = async (queryParams, currentUser) => {
     }
   }
 
-  return query.lean();
+  const products = await query.lean();
+
+  // Normalize Legacy Product Pricing
+  return products.map(formatProductPricing);
 };
 
 // Get Single Product
@@ -170,21 +203,73 @@ const getSingleProduct = async (productId, currentUser) => {
     };
   }
 
-  return Product.find(filter).lean();
+  const products = await Product.find(filter).lean();
+
+  // Preserve Existing Array Response
+  return products.map(formatProductPricing);
 };
 
 // Update Product
 const updateProduct = async (productId, payload, file) => {
-  const { title, price, description, category: rawCategory } = payload;
+  const {
+    title,
+
+    price: rawPrice,
+
+    mrp: rawMrp,
+
+    description,
+
+    category: rawCategory,
+  } = payload;
+
+  // Fetch Existing Product Pricing
+  const existingProduct = await Product.findOne({
+    productId,
+  })
+    .select("productId price mrp -_id")
+    .lean();
+
+  if (!existingProduct) {
+    throw new AppError("Product not found.", 404);
+  }
+
+  // Preserve Existing MRP If Not Provided
+  const effectiveMrp =
+    rawMrp === undefined ? (existingProduct.mrp ?? rawPrice) : rawMrp;
+
+  // Validate Effective Pricing
+  const { price, mrp } = normalizeProductPricing(
+    rawPrice,
+
+    effectiveMrp,
+  );
 
   const category = await validateCategory(rawCategory);
 
   const updateData = {
     title,
+
+    mrp,
+
     price,
+
     description,
+
     category,
   };
+
+  const filter = {
+    productId,
+  };
+
+  // Protect MRP Read-Modify-Write
+  // When Older Clients Do Not Send MRP
+  if (rawMrp === undefined) {
+    filter.price = existingProduct.price;
+
+    filter.mrp = existingProduct.mrp ?? null;
+  }
 
   let newImage = null;
 
@@ -196,7 +281,7 @@ const updateProduct = async (productId, payload, file) => {
 
   try {
     const updatedProduct = await Product.findOneAndUpdate(
-      { productId },
+      filter,
 
       {
         $set: updateData,
@@ -204,12 +289,24 @@ const updateProduct = async (productId, payload, file) => {
 
       {
         new: true,
+
         runValidators: true,
       },
     );
 
     if (!updatedProduct) {
-      throw new AppError("Product not found.", 404);
+      const productExists = await Product.exists({
+        productId,
+      });
+
+      if (!productExists) {
+        throw new AppError("Product not found.", 404);
+      }
+
+      throw new AppError(
+        "Product pricing has changed. Please refresh and try again.",
+        409,
+      );
     }
   } catch (error) {
     await removeNewImage(newImage);
@@ -243,6 +340,7 @@ const reactivateProduct = async (productId) => {
   const product = await Product.findOneAndUpdate(
     {
       productId,
+
       isActive: false,
     },
 
@@ -254,6 +352,7 @@ const reactivateProduct = async (productId) => {
 
     {
       new: true,
+
       runValidators: true,
     },
   )
@@ -263,6 +362,7 @@ const reactivateProduct = async (productId) => {
   if (product) {
     return {
       alreadyActive: false,
+
       product,
     };
   }
@@ -289,6 +389,7 @@ const reactivateProduct = async (productId) => {
 
     product: {
       ...existingProduct,
+
       isActive: true,
     },
   };
@@ -323,7 +424,13 @@ const formatExistingAdjustment = (record, productId, payload, userId) => {
 
 // Update Product Stock
 const updateProductStock = async (productId, payload, userId) => {
-  const { adjustmentRequestId, adjustment, reason } = payload;
+  const {
+    adjustmentRequestId,
+
+    adjustment,
+
+    reason,
+  } = payload;
 
   const referenceId = adjustmentRequestId.toLowerCase();
 
@@ -347,8 +454,11 @@ const updateProductStock = async (productId, payload, userId) => {
       if (existingAdjustment) {
         result = formatExistingAdjustment(
           existingAdjustment,
+
           productId,
+
           payload,
+
           userId,
         );
 
@@ -389,8 +499,11 @@ const updateProductStock = async (productId, payload, userId) => {
       if (existingAdjustment) {
         return formatExistingAdjustment(
           existingAdjustment,
+
           productId,
+
           payload,
+
           userId,
         );
       }
