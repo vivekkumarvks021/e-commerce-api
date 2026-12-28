@@ -1,5 +1,22 @@
 const couponService = require("../services/coupon.service");
 
+const { validateCartCoupon } = require("../services/couponValidation.service");
+
+// Validate Customer Coupon
+const validateCoupon = async (req, res) => {
+  const result = await validateCartCoupon(req.user.userId, req.body);
+
+  return res.json({
+    success: true,
+
+    message: "Coupon applied successfully.",
+
+    coupon: result.coupon,
+
+    pricing: result.pricing,
+  });
+};
+
 // Create Coupon
 const createCoupon = async (req, res) => {
   const coupon = await couponService.createCoupon(req.user, req.body);
@@ -80,6 +97,7 @@ const updateCouponStatus = async (req, res) => {
 };
 
 module.exports = {
+  validateCoupon,
   createCoupon,
   getCoupons,
   getCouponById,

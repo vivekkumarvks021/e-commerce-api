@@ -11,6 +11,7 @@ const {
 const formatStatusHistory = (order) => {
   const history = (order.statusHistory || []).map((item) => ({
     status: item.status,
+
     updatedAt: item.updatedAt,
   }));
 
@@ -20,6 +21,7 @@ const formatStatusHistory = (order) => {
   if (!hasPlacedStatus && order.createdAt) {
     history.unshift({
       status: "PLACED",
+
       updatedAt: order.createdAt,
     });
   }
@@ -48,19 +50,99 @@ const formatShipment = (shipment) => {
   };
 };
 
+// Format Order Item Snapshot
+const formatOrderItem = (item) => {
+  const unitMrpInPaise = item.unitMrpInPaise ?? item.unitPriceInPaise;
+
+  const mrpTotalInPaise = item.mrpTotalInPaise ?? item.totalInPaise;
+
+  const productDiscountInPaise =
+    item.productDiscountInPaise ?? mrpTotalInPaise - item.totalInPaise;
+
+  return {
+    productId: item.productId,
+
+    title: item.title,
+
+    productImage: item.productImage,
+
+    quantity: item.quantity,
+
+    unitPriceInPaise: item.unitPriceInPaise,
+
+    unitMrpInPaise,
+
+    totalInPaise: item.totalInPaise,
+
+    mrpTotalInPaise,
+
+    productDiscountInPaise,
+  };
+};
+
+// Format Coupon Snapshot
+const formatCoupon = (coupon) => {
+  if (!coupon) {
+    return null;
+  }
+
+  return {
+    couponId: coupon.couponId,
+
+    code: coupon.code,
+
+    description: coupon.description ?? "",
+
+    discountType: coupon.discountType,
+
+    discountValue: coupon.discountValue,
+
+    discountInPaise: coupon.discountInPaise,
+  };
+};
+
+// Format Order Pricing
+const formatOrderPricing = (order) => {
+  // Fallback For Orders Created Before MRP Support
+  const mrpSubtotalInPaise = order.mrpSubtotalInPaise ?? order.subtotalInPaise;
+
+  const productDiscountInPaise =
+    order.productDiscountInPaise ?? mrpSubtotalInPaise - order.subtotalInPaise;
+
+  const couponDiscountInPaise =
+    order.couponDiscountInPaise ?? order.coupon?.discountInPaise ?? 0;
+
+  const totalSavingsInPaise =
+    order.totalSavingsInPaise ?? productDiscountInPaise + couponDiscountInPaise;
+
+  return {
+    mrpSubtotalInPaise,
+
+    subtotalInPaise: order.subtotalInPaise,
+
+    productDiscountInPaise,
+
+    couponDiscountInPaise,
+
+    deliveryChargeInPaise: order.deliveryChargeInPaise ?? 0,
+
+    totalInPaise: order.totalInPaise,
+
+    totalSavingsInPaise,
+  };
+};
+
 // Customer Order Response
 const formatOrder = (order) => ({
   orderId: order.orderId,
 
-  items: order.items,
+  items: (order.items || []).map(formatOrderItem),
 
   shippingAddress: order.shippingAddress,
 
-  subtotalInPaise: order.subtotalInPaise,
+  ...formatOrderPricing(order),
 
-  deliveryChargeInPaise: order.deliveryChargeInPaise,
-
-  totalInPaise: order.totalInPaise,
+  coupon: formatCoupon(order.coupon),
 
   status: order.status,
 

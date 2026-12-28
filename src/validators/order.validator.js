@@ -17,6 +17,19 @@ const placeOrderSchema = Yup.object()
       .max(Number.MAX_SAFE_INTEGER)
       .required(),
 
+    // Optional Coupon Code
+    couponCode: Yup.string()
+      .max(50)
+      .optional()
+      .test(
+        "valid-coupon-code",
+        "Invalid coupon code.",
+        (value) =>
+          value === undefined ||
+          (typeof value === "string" &&
+            /^[A-Za-z0-9_-]{3,30}$/.test(value.trim())),
+      ),
+
     expectedProducts: Yup.array()
       .of(
         Yup.object()

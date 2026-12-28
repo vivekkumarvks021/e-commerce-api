@@ -7,13 +7,17 @@ const {
   PAYMENT_METHODS,
   PAYMENT_STATUSES,
 } = require("../constants/order.constants");
+
 const { INVENTORY_STATUS } = require("../constants/inventory.constants");
+
+const { DISCOUNT_TYPES } = require("../constants/coupon.constants");
 
 const { Schema } = mongoose;
 
-const moneyField = () => ({
+// Money Field
+const moneyField = (required = true) => ({
   type: Number,
-  required: true,
+  required,
   min: 0,
   validate: {
     validator: Number.isSafeInteger,
@@ -48,7 +52,52 @@ const orderItemSchema = new Schema(
 
     unitPriceInPaise: moneyField(),
 
+    unitMrpInPaise: moneyField(false),
+
     totalInPaise: moneyField(),
+
+    mrpTotalInPaise: moneyField(false),
+
+    productDiscountInPaise: moneyField(false),
+  },
+  { _id: false },
+);
+
+// Coupon Snapshot
+const couponSnapshotSchema = new Schema(
+  {
+    couponId: {
+      type: String,
+      required: true,
+    },
+
+    code: {
+      type: String,
+      required: true,
+    },
+
+    description: {
+      type: String,
+      default: "",
+    },
+
+    discountType: {
+      type: String,
+      enum: Object.values(DISCOUNT_TYPES),
+      required: true,
+    },
+
+    discountValue: {
+      type: Number,
+      required: true,
+      min: 1,
+      validate: Number.isSafeInteger,
+    },
+
+    discountInPaise: {
+      ...moneyField(),
+      min: 1,
+    },
   },
   { _id: false },
 );
@@ -196,14 +245,35 @@ const orderSchema = new Schema(
       required: true,
     },
 
+    // Total MRP Before Discounts
+    mrpSubtotalInPaise: moneyField(false),
+
+    // Selling Price Subtotal
     subtotalInPaise: moneyField(),
 
+    // Product Level Discount
+    productDiscountInPaise: moneyField(false),
+
+    // Coupon Discount
+    couponDiscountInPaise: moneyField(false),
+
+    // Delivery Charges
     deliveryChargeInPaise: {
       ...moneyField(),
       default: 0,
     },
 
+    // Final Payable Amount
     totalInPaise: moneyField(),
+
+    // Product Discount + Coupon Discount
+    totalSavingsInPaise: moneyField(false),
+
+    // Applied Coupon Snapshot
+    coupon: {
+      type: couponSnapshotSchema,
+      default: undefined,
+    },
 
     status: {
       type: String,
@@ -242,6 +312,7 @@ const orderSchema = new Schema(
       type: shipmentSchema,
       default: undefined,
     },
+
     inventoryStatus: {
       type: String,
       enum: Object.values(INVENTORY_STATUS),
@@ -253,6 +324,51 @@ const orderSchema = new Schema(
     timestamps: true,
   },
 );
+
+// Validate Pricing Snapshot For New Orders
+orderSchema.pre("validate", function () {
+  // Preserve Compatibility With Existing Orders
+  if (!this.isNew) {
+    return;
+  }
+
+  const requiredPricingFields = [
+    "mrpSubtotalInPaise",
+    "productDiscountInPaise",
+    "couponDiscountInPaise",
+    "totalSavingsInPaise",
+  ];
+
+  for (const field of requiredPricingFields) {
+    if (this[field] == null) {
+      this.invalidate(field, `${field} is required.`);
+    }
+  }
+
+  const requiredItemFields = [
+    "unitMrpInPaise",
+    "mrpTotalInPaise",
+    "productDiscountInPaise",
+  ];
+
+  for (const [index, item] of this.items.entries()) {
+    for (const field of requiredItemFields) {
+      if (item[field] == null) {
+        this.invalidate(`items.${index}.${field}`, `${field} is required.`);
+      }
+    }
+  }
+
+  // Validate Coupon Snapshot
+  const couponDiscount = this.coupon?.discountInPaise ?? 0;
+
+  if (couponDiscount !== this.couponDiscountInPaise) {
+    this.invalidate(
+      "couponDiscountInPaise",
+      "Coupon discount does not match coupon snapshot.",
+    );
+  }
+});
 
 // Prevent Duplicate Checkout Requests
 orderSchema.index(
@@ -269,6 +385,13 @@ orderSchema.index(
 orderSchema.index({
   userId: 1,
   createdAt: -1,
+});
+
+// Customer Coupon Usage Index
+orderSchema.index({
+  userId: 1,
+  "coupon.couponId": 1,
+  status: 1,
 });
 
 module.exports = mongoose.model("Order", orderSchema, "orders");

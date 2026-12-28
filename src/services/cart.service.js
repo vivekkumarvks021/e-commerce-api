@@ -1,9 +1,12 @@
 const { randomUUID } = require("node:crypto");
 
 const Cart = require("../models/cart.model");
+
 const Product = require("../models/product.model");
 
 const AppError = require("../utils/appError");
+
+const { formatProductPricing } = require("../utils/productPricing");
 
 // Validate User Identity
 const validateUserId = (userId) => {
@@ -44,11 +47,18 @@ const getProductMap = async (productIds) => {
     },
   })
     .select(
-      "productId title price description category productImage stockQuantity isActive -_id",
+      "productId title price mrp description category productImage stockQuantity isActive -_id",
     )
     .lean();
 
-  return new Map(products.map((product) => [product.productId, product]));
+  // Normalize Product Pricing
+  return new Map(
+    products.map((product) => [
+      product.productId,
+
+      formatProductPricing(product),
+    ]),
+  );
 };
 
 // Format Stock Conflict
@@ -99,6 +109,7 @@ const formatCart = (cart, productMap) => {
     // Preserve Existing Cart Item
     items.push({
       product,
+
       quantity,
     });
   }
@@ -126,8 +137,11 @@ const getMyCart = async (userId) => {
   if (!cart) {
     return {
       cartId: null,
+
       items: [],
+
       unavailableProductIds: [],
+
       stockConflicts: [],
     };
   }
@@ -145,6 +159,7 @@ const validateCartProducts = (products, productMap, existingCart) => {
   const existingQuantityMap = new Map(
     (existingCart?.products ?? []).map((item) => [
       item.productId,
+
       Number(item.quantity),
     ]),
   );
@@ -160,7 +175,7 @@ const validateCartProducts = (products, productMap, existingCart) => {
 
     const existingQuantity = existingQuantityMap.get(productId) ?? 0;
 
-    // Allow Existing Quantity or Reduction
+    // Allow Existing Quantity Or Reduction
     if (quantity <= existingQuantity) {
       continue;
     }

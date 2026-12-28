@@ -13,6 +13,8 @@ const {
 
 const { applyStockMovement } = require("./inventory.service");
 
+const { restoreCouponUsage } = require("./couponRedemption.service");
+
 const { getPagination } = require("../utils/pagination");
 
 const {
@@ -330,13 +332,9 @@ const cancelOrder = async ({ orderId, userId, isAdmin = false }) => {
                 $in: [INVENTORY_STATUS.NOT_TRACKED, null],
               },
         },
-
         updateData,
-
         userId,
-
         now,
-
         session,
       );
 
@@ -358,6 +356,12 @@ const cancelOrder = async ({ orderId, userId, isAdmin = false }) => {
         });
       }
 
+      // Restore Previously Redeemed Coupon
+      if (order.coupon) {
+        await restoreCouponUsage(order.coupon, session);
+      }
+
+      // Prepare Cancellation Response
       result = {
         alreadyCancelled: false,
 

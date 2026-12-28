@@ -14,6 +14,11 @@ const {
 } = require("../validators/coupon.validator");
 
 const {
+  validateCouponSchema,
+} = require("../validators/couponValidation.validator");
+
+const {
+  validateCoupon,
   createCoupon,
   getCoupons,
   getCouponById,
@@ -26,8 +31,8 @@ const couponRouter = express.Router();
 // Authentication
 couponRouter.use(allowedUsers("admin", "user"));
 
-// Customer Routes
-// Coupon validation API will be added here.
+// Validate Coupon - Customer & Admin
+couponRouter.post("/validate", validate(validateCouponSchema), validateCoupon);
 
 // Admin Only Access
 couponRouter.use(checkUserRole("admin"));

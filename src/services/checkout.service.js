@@ -1,19 +1,32 @@
 const mongoose = require("mongoose");
-const { randomUUID } = require("node:crypto");
+
+const { randomUUID, createHash } = require("node:crypto");
 
 const Order = require("../models/order.model");
+
 const Cart = require("../models/cart.model");
+
 const Product = require("../models/product.model");
 
 const AppError = require("../utils/appError");
-
-const { convertPriceToPaise } = require("../utils/price");
 
 const {
   validateUserId,
   normalizeProducts,
   generateRequestHash,
 } = require("../utils/order.utils");
+
+const {
+  buildCheckoutItems,
+  calculateCheckoutPricing,
+} = require("../utils/checkoutPricing");
+
+const {
+  normalizeCouponCode,
+  getEligibleCoupon,
+} = require("./couponValidation.service");
+
+const { redeemCoupon } = require("./couponRedemption.service");
 
 const { formatOrder } = require("../utils/order.mapper");
 
@@ -43,70 +56,59 @@ const normalizeAddress = (shippingAddress) => ({
   country: shippingAddress.country,
 });
 
-// Validate Checkout Stock
-const validateCheckoutStock = (cartProducts, productMap) => {
-  const unavailableProductIds = [];
+// Generate Checkout Request Hash
+const generateCheckoutHash = ({
+  paymentMethod,
+  shippingAddress,
+  products,
+  expectedTotalInPaise,
+  couponCode,
+}) => {
+  const baseRequestHash = generateRequestHash({
+    paymentMethod,
+    shippingAddress,
+    products,
+    expectedTotalInPaise,
+  });
 
-  const stockConflicts = [];
-
-  for (const cartItem of cartProducts) {
-    const product = productMap.get(cartItem.productId);
-
-    const quantity = Number(cartItem.quantity);
-
-    // Validate Quantity
-    if (!Number.isSafeInteger(quantity) || quantity < 1) {
-      throw new AppError("Invalid product quantity.", 409);
-    }
-
-    // Validate Product Availability
-    if (!product || product.isActive === false) {
-      unavailableProductIds.push(cartItem.productId);
-
-      continue;
-    }
-
-    // Get Current Available Stock
-    const availableQuantity =
-      Number.isSafeInteger(product.stockQuantity) && product.stockQuantity >= 0
-        ? product.stockQuantity
-        : 0;
-
-    // Validate Requested Quantity
-    if (quantity > availableQuantity) {
-      stockConflicts.push({
-        productId: product.productId,
-
-        title: product.title,
-
-        requestedQuantity: quantity,
-
-        availableQuantity,
-      });
-    }
+  // Preserve Hash Compatibility For Non-Coupon Orders
+  if (!couponCode) {
+    return baseRequestHash;
   }
 
-  // Handle Availability & Stock Conflicts
-  if (unavailableProductIds.length > 0 || stockConflicts.length > 0) {
-    const hasUnavailableProducts = unavailableProductIds.length > 0;
+  // Include Coupon Code In Checkout Identity
+  return createHash("sha256")
+    .update(
+      JSON.stringify({
+        baseRequestHash,
+        couponCode,
+      }),
+    )
+    .digest("hex");
+};
 
-    throw new AppError(
-      hasUnavailableProducts
-        ? "One or more products are unavailable."
-        : "One or more products have insufficient stock.",
+// Prepare Checkout Items
+const prepareCheckoutItems = (cartProducts, products) => {
+  try {
+    return buildCheckoutItems(cartProducts, products);
+  } catch (error) {
+    const details = error.publicDetails;
 
-      409,
+    // Preserve Existing Stock Conflict Response
+    if (
+      error instanceof AppError &&
+      ["PRODUCT_UNAVAILABLE", "INSUFFICIENT_STOCK"].includes(details?.code)
+    ) {
+      throw new AppError(error.message, 409, {
+        code: details.code,
 
-      {
-        code: hasUnavailableProducts
-          ? "PRODUCT_UNAVAILABLE"
-          : "INSUFFICIENT_STOCK",
+        unavailableProductIds: details.unavailableProductIds ?? [],
 
-        unavailableProductIds,
+        stockConflicts: details.stockConflicts ?? [],
+      });
+    }
 
-        stockConflicts,
-      },
-    );
+    throw error;
   }
 };
 
@@ -139,9 +141,7 @@ const deductOrderInventory = async ({ items, orderId, userId, session }) => {
       if (error instanceof AppError && details?.code === "INSUFFICIENT_STOCK") {
         throw new AppError(
           "One or more products have insufficient stock.",
-
           409,
-
           {
             code: "INSUFFICIENT_STOCK",
 
@@ -167,19 +167,13 @@ const deductOrderInventory = async ({ items, orderId, userId, session }) => {
         error instanceof AppError &&
         (details?.code === "PRODUCT_UNAVAILABLE" || error.statusCode === 404)
       ) {
-        throw new AppError(
-          "One or more products are unavailable.",
+        throw new AppError("One or more products are unavailable.", 409, {
+          code: "PRODUCT_UNAVAILABLE",
 
-          409,
+          unavailableProductIds: [item.productId],
 
-          {
-            code: "PRODUCT_UNAVAILABLE",
-
-            unavailableProductIds: [item.productId],
-
-            stockConflicts: [],
-          },
-        );
+          stockConflicts: [],
+        });
       }
 
       throw error;
@@ -197,14 +191,19 @@ const placeOrder = async (userId, payload) => {
     expectedProducts,
     expectedTotalInPaise,
     shippingAddress,
+    couponCode: rawCouponCode,
   } = payload;
+
+  // Normalize Optional Coupon Code
+  const couponCode =
+    rawCouponCode === undefined ? null : normalizeCouponCode(rawCouponCode);
 
   const normalizedAddress = normalizeAddress(shippingAddress);
 
   const normalizedExpectedProducts = normalizeProducts(expectedProducts);
 
   // Generate Request Hash
-  const requestHash = generateRequestHash({
+  const requestHash = generateCheckoutHash({
     paymentMethod,
 
     shippingAddress: normalizedAddress,
@@ -212,6 +211,8 @@ const placeOrder = async (userId, payload) => {
     products: normalizedExpectedProducts,
 
     expectedTotalInPaise,
+
+    couponCode,
   });
 
   // Generate Order ID
@@ -270,7 +271,7 @@ const placeOrder = async (userId, payload) => {
         );
       }
 
-      // Fetch Product Details
+      // Fetch Latest Product Details
       const productIds = cart.products.map((item) => item.productId);
 
       const products = await Product.find({
@@ -281,71 +282,84 @@ const placeOrder = async (userId, payload) => {
         .session(session)
         .lean();
 
-      const productMap = new Map(
-        products.map((product) => [product.productId, product]),
-      );
+      // Validate Stock & Prepare Item Snapshots
+      const items = prepareCheckoutItems(cart.products, products);
 
-      // Validate Current Stock
-      validateCheckoutStock(cart.products, productMap);
+      // Calculate Pricing Before Coupon
+      const basePricing = calculateCheckoutPricing(items);
 
-      // Prepare Order Item Snapshots
-      const items = cart.products.map((cartItem) => {
-        const product = productMap.get(cartItem.productId);
+      // Validate Optional Coupon
+      let coupon = null;
 
-        const quantity = Number(cartItem.quantity);
+      if (couponCode) {
+        try {
+          coupon = await getEligibleCoupon({
+            userId,
 
-        const unitPriceInPaise = convertPriceToPaise(product.price);
+            couponCode,
 
-        const totalInPaise = unitPriceInPaise * quantity;
+            subtotalInPaise: basePricing.subtotalInPaise,
 
-        if (!Number.isSafeInteger(totalInPaise)) {
-          throw new AppError("Invalid order amount.", 409);
+            session,
+          });
+        } catch (error) {
+          // Normalize Invalid Coupon During Checkout
+          if (
+            error instanceof AppError &&
+            error.publicDetails?.code === "COUPON_NOT_FOUND"
+          ) {
+            throw new AppError(
+              "The applied coupon is no longer available.",
+              409,
+              error.publicDetails,
+            );
+          }
+
+          throw error;
         }
-
-        return {
-          productId: product.productId,
-
-          title: product.title,
-
-          productImage: product.productImage,
-
-          quantity,
-
-          unitPriceInPaise,
-
-          totalInPaise,
-        };
-      });
-
-      // Calculate Order Amount
-      const subtotalInPaise = items.reduce(
-        (total, item) => total + item.totalInPaise,
-        0,
-      );
-
-      const deliveryChargeInPaise = 0;
-
-      const totalInPaise = subtotalInPaise + deliveryChargeInPaise;
-
-      if (!Number.isSafeInteger(totalInPaise)) {
-        throw new AppError("Invalid order total.", 409);
       }
 
+      // Calculate Final Order Pricing
+      const pricing = calculateCheckoutPricing(items, {
+        couponDiscountInPaise: coupon?.discountInPaise ?? 0,
+
+        deliveryChargeInPaise: 0,
+      });
+
       // Verify Expected Order Total
-      if (totalInPaise !== expectedTotalInPaise) {
+      if (pricing.totalInPaise !== expectedTotalInPaise) {
         throw new AppError(
-          "Product prices have changed. Please review your cart.",
+          "Order pricing has changed. Please review your cart.",
           409,
+          {
+            code: "ORDER_PRICING_CHANGED",
+
+            expectedTotalInPaise,
+
+            actualTotalInPaise: pricing.totalInPaise,
+
+            pricing,
+
+            coupon,
+          },
         );
       }
 
       // Deduct Inventory & Create Stock Ledger
       await deductOrderInventory({
         items,
+
         orderId,
+
         userId,
+
         session,
       });
+
+      // Redeem Coupon Within Same Transaction
+      if (coupon) {
+        await redeemCoupon(coupon, session);
+      }
 
       // Create Order
       const orders = await Order.create(
@@ -363,11 +377,11 @@ const placeOrder = async (userId, payload) => {
 
             shippingAddress: normalizedAddress,
 
-            subtotalInPaise,
+            // Complete Pricing Snapshot
+            ...pricing,
 
-            deliveryChargeInPaise,
-
-            totalInPaise,
+            // Optional Coupon Snapshot
+            ...(coupon ? { coupon } : {}),
 
             paymentMethod,
 
