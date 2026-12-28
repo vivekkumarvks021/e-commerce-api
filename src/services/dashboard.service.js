@@ -1,14 +1,20 @@
 const Order = require("../models/order.model");
-
 const Product = require("../models/product.model");
+const StockLedger = require("../models/stockLedger.model");
 
 const { ORDER_STATUSES } = require("../constants/order.constants");
+
+const { LOW_STOCK_THRESHOLD } = require("../constants/inventory.constants");
 
 const { formatAdminOrderListItem } = require("../utils/order.mapper");
 
 const TIME_ZONE = "Asia/Kolkata";
 
 const DAY_IN_MS = 24 * 60 * 60 * 1000;
+
+const INVENTORY_ALERT_LIMIT = 10;
+
+const RECENT_MOVEMENT_LIMIT = 5;
 
 // Format Date
 const formatDate = (date) =>
@@ -32,14 +38,253 @@ const getDateRange = () => {
   };
 };
 
+// Get Inventory Analytics
+const getInventoryAnalytics = async () => {
+  const [inventoryResult, recentMovements] = await Promise.all([
+    // Inventory Summary And Alerts
+    Product.aggregate([
+      // Exclude Inactive Products
+      {
+        $match: {
+          isActive: {
+            $ne: false,
+          },
+        },
+      },
+
+      // Handle Legacy Products
+      {
+        $set: {
+          stockQuantity: {
+            $ifNull: ["$stockQuantity", 0],
+          },
+        },
+      },
+
+      {
+        $facet: {
+          // Inventory Summary
+          summary: [
+            {
+              $group: {
+                _id: null,
+
+                activeProducts: {
+                  $sum: 1,
+                },
+
+                totalStockQuantity: {
+                  $sum: "$stockQuantity",
+                },
+
+                inStockProducts: {
+                  $sum: {
+                    $cond: [
+                      {
+                        $gt: ["$stockQuantity", LOW_STOCK_THRESHOLD],
+                      },
+                      1,
+                      0,
+                    ],
+                  },
+                },
+
+                lowStockProducts: {
+                  $sum: {
+                    $cond: [
+                      {
+                        $and: [
+                          {
+                            $gt: ["$stockQuantity", 0],
+                          },
+
+                          {
+                            $lte: ["$stockQuantity", LOW_STOCK_THRESHOLD],
+                          },
+                        ],
+                      },
+                      1,
+                      0,
+                    ],
+                  },
+                },
+
+                outOfStockProducts: {
+                  $sum: {
+                    $cond: [
+                      {
+                        $eq: ["$stockQuantity", 0],
+                      },
+                      1,
+                      0,
+                    ],
+                  },
+                },
+              },
+            },
+
+            {
+              $project: {
+                _id: 0,
+              },
+            },
+          ],
+
+          // Products Requiring Attention
+          alerts: [
+            {
+              $match: {
+                stockQuantity: {
+                  $gte: 0,
+                  $lte: LOW_STOCK_THRESHOLD,
+                },
+              },
+            },
+
+            // Out Of Stock Products First
+            {
+              $sort: {
+                stockQuantity: 1,
+                title: 1,
+                _id: 1,
+              },
+            },
+
+            {
+              $limit: INVENTORY_ALERT_LIMIT,
+            },
+
+            {
+              $project: {
+                _id: 0,
+
+                productId: 1,
+
+                title: 1,
+
+                category: 1,
+
+                productImage: 1,
+
+                stockQuantity: 1,
+
+                stockStatus: {
+                  $cond: [
+                    {
+                      $eq: ["$stockQuantity", 0],
+                    },
+                    "OUT_OF_STOCK",
+                    "LOW_STOCK",
+                  ],
+                },
+              },
+            },
+          ],
+        },
+      },
+    ]),
+
+    // Recent Stock Movements
+    StockLedger.aggregate([
+      {
+        $sort: {
+          createdAt: -1,
+          _id: -1,
+        },
+      },
+
+      {
+        $limit: RECENT_MOVEMENT_LIMIT,
+      },
+
+      // Fetch Product Information
+      {
+        $lookup: {
+          from: Product.collection.name,
+
+          localField: "productId",
+
+          foreignField: "productId",
+
+          as: "product",
+        },
+      },
+
+      {
+        $project: {
+          _id: 0,
+
+          ledgerId: 1,
+
+          productId: 1,
+
+          productTitle: {
+            $ifNull: [
+              {
+                $arrayElemAt: ["$product.title", 0],
+              },
+              "Unavailable product",
+            ],
+          },
+
+          movementType: 1,
+
+          quantityChange: 1,
+
+          stockBefore: 1,
+
+          stockAfter: 1,
+
+          reason: 1,
+
+          referenceId: 1,
+
+          performedBy: 1,
+
+          createdAt: 1,
+        },
+      },
+    ]),
+  ]);
+
+  // Handle Empty Product Collection
+  const inventorySummary = inventoryResult[0]?.summary[0] || {
+    activeProducts: 0,
+    totalStockQuantity: 0,
+    inStockProducts: 0,
+    lowStockProducts: 0,
+    outOfStockProducts: 0,
+  };
+
+  return {
+    lowStockThreshold: LOW_STOCK_THRESHOLD,
+
+    summary: {
+      ...inventorySummary,
+
+      alertCount:
+        inventorySummary.lowStockProducts + inventorySummary.outOfStockProducts,
+    },
+
+    alerts: inventoryResult[0]?.alerts || [],
+
+    recentMovements,
+  };
+};
+
 // Get Dashboard Analytics
 const getDashboardAnalytics = async () => {
   const { startDate, endDate } = getDateRange();
 
   const paidOrderCondition = {
     $and: [
-      { $eq: ["$status", "DELIVERED"] },
-      { $eq: ["$paymentStatus", "PAID"] },
+      {
+        $eq: ["$status", "DELIVERED"],
+      },
+
+      {
+        $eq: ["$paymentStatus", "PAID"],
+      },
     ],
   };
 
@@ -50,6 +295,7 @@ const getDashboardAnalytics = async () => {
     totalProducts,
     dailyRevenueResult,
     recentOrders,
+    inventory,
   ] = await Promise.all([
     // Order Summary
     Order.aggregate([
@@ -81,15 +327,19 @@ const getDashboardAnalytics = async () => {
                     {
                       $eq: ["$status", "DELIVERED"],
                     },
+
                     {
                       $eq: ["$paymentMethod", "COD"],
                     },
+
                     {
                       $eq: ["$paymentStatus", "PENDING"],
                     },
                   ],
                 },
+
                 "$totalInPaise",
+
                 0,
               ],
             },
@@ -118,6 +368,7 @@ const getDashboardAnalytics = async () => {
           _id: "$userId",
         },
       },
+
       {
         $count: "totalCustomers",
       },
@@ -140,6 +391,7 @@ const getDashboardAnalytics = async () => {
           },
         },
       },
+
       {
         $group: {
           _id: {
@@ -161,6 +413,7 @@ const getDashboardAnalytics = async () => {
           },
         },
       },
+
       {
         $sort: {
           _id: 1,
@@ -179,13 +432,19 @@ const getDashboardAnalytics = async () => {
       })
       .limit(5)
       .lean(),
+
+    // Inventory Analytics
+    getInventoryAnalytics(),
   ]);
 
   // Handle Empty Database
   const summary = summaryResult[0] || {
     totalOrders: 0,
+
     totalRevenueInPaise: 0,
+
     paidOrders: 0,
+
     pendingCollectionInPaise: 0,
   };
 
@@ -243,6 +502,8 @@ const getDashboardAnalytics = async () => {
     dailyRevenue,
 
     recentOrders: recentOrders.map(formatAdminOrderListItem),
+
+    inventory,
   };
 };
 

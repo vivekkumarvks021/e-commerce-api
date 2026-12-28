@@ -21,6 +21,7 @@ const {
   getSingleProduct,
   updateProduct,
   deleteProduct,
+  reactivateProduct,
   updateProductStock,
   getProductStockHistory,
 } = require("../controllers/product.controller");
@@ -63,6 +64,9 @@ productRouter.patch(
   validate(updateStockSchema),
   updateProductStock,
 );
+
+// Reactivate Product
+productRouter.patch("/:productId/reactivate", reactivateProduct);
 
 // Soft Delete Product
 productRouter.delete("/:productId", deleteProduct);

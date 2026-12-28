@@ -1,4 +1,5 @@
 const { getStockHistory } = require("../services/inventory.service");
+
 const productService = require("../services/product.service");
 
 // Add Product
@@ -45,7 +46,7 @@ const updateProduct = async (req, res) => {
   });
 };
 
-// Delete Product
+// Deactivate Product
 const deleteProduct = async (req, res) => {
   const { productId } = req.params;
 
@@ -54,6 +55,25 @@ const deleteProduct = async (req, res) => {
   return res.json({
     success: true,
     message: "Product deactivated successfully.",
+  });
+};
+
+// Reactivate Product
+const reactivateProduct = async (req, res) => {
+  const { productId } = req.params;
+
+  const result = await productService.reactivateProduct(productId);
+
+  return res.json({
+    success: true,
+
+    message: result.alreadyActive
+      ? "Product is already active."
+      : "Product activated successfully.",
+
+    product: result.product,
+
+    alreadyActive: result.alreadyActive,
   });
 };
 
@@ -88,8 +108,11 @@ const getProductStockHistory = async (req, res) => {
 
   return res.json({
     success: true,
+
     product: result.product,
+
     movements: result.movements,
+
     pagination: result.pagination,
   });
 };
@@ -100,6 +123,7 @@ module.exports = {
   getSingleProduct,
   updateProduct,
   deleteProduct,
+  reactivateProduct,
   updateProductStock,
   getProductStockHistory,
 };

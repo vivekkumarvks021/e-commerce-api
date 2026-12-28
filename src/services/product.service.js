@@ -49,7 +49,7 @@ const addProduct = async (payload, file, userId) => {
     productImage = await saveProductImage(file);
 
     await session.withTransaction(async () => {
-      // Create Product with Zero Stock
+      // Create Product With Zero Stock
       await Product.create(
         [
           {
@@ -63,9 +63,7 @@ const addProduct = async (payload, file, userId) => {
             isActive: true,
           },
         ],
-        {
-          session,
-        },
+        { session },
       );
 
       // Initialize Product Stock
@@ -86,12 +84,12 @@ const addProduct = async (payload, file, userId) => {
       }
     });
   } catch (error) {
-    // Preserve Image if Transaction Commit is Uncertain
+    // Preserve Image If Commit Is Uncertain
     const uncertainCommit = error.hasErrorLabel?.(
       "UnknownTransactionCommitResult",
     );
 
-    // Cleanup Image on Confirmed Failure
+    // Cleanup Image On Confirmed Failure
     if (!uncertainCommit) {
       await removeNewImage(productImage);
     }
@@ -102,7 +100,6 @@ const addProduct = async (payload, file, userId) => {
   }
 };
 
-// Get All Products
 // Get All Products
 const getProducts = async (queryParams, currentUser) => {
   const sort = queryParams.sort === "desc" ? -1 : 1;
@@ -199,12 +196,12 @@ const updateProduct = async (productId, payload, file) => {
 
   try {
     const updatedProduct = await Product.findOneAndUpdate(
-      {
-        productId,
-      },
+      { productId },
+
       {
         $set: updateData,
       },
+
       {
         new: true,
         runValidators: true,
@@ -221,13 +218,13 @@ const updateProduct = async (productId, payload, file) => {
   }
 };
 
-// Delete Product
 // Soft Delete Product
 const deleteProduct = async (productId) => {
   const result = await Product.updateOne(
     {
       productId,
     },
+
     {
       $set: {
         isActive: false,
@@ -238,6 +235,63 @@ const deleteProduct = async (productId) => {
   if (!result.matchedCount) {
     throw new AppError("Product not found.", 404);
   }
+};
+
+// Reactivate Product
+const reactivateProduct = async (productId) => {
+  // Activate Only Inactive Products
+  const product = await Product.findOneAndUpdate(
+    {
+      productId,
+      isActive: false,
+    },
+
+    {
+      $set: {
+        isActive: true,
+      },
+    },
+
+    {
+      new: true,
+      runValidators: true,
+    },
+  )
+    .select("productId isActive stockQuantity -_id")
+    .lean();
+
+  if (product) {
+    return {
+      alreadyActive: false,
+      product,
+    };
+  }
+
+  // Check Existing Product
+  const existingProduct = await Product.findOne({
+    productId,
+  })
+    .select("productId isActive stockQuantity -_id")
+    .lean();
+
+  if (!existingProduct) {
+    throw new AppError("Product not found.", 404);
+  }
+
+  // Handle Concurrent Status Changes
+  if (existingProduct.isActive === false) {
+    throw new AppError("Product status has changed. Please try again.", 409);
+  }
+
+  // Product Is Already Active
+  return {
+    alreadyActive: true,
+
+    product: {
+      ...existingProduct,
+      isActive: true,
+    },
+  };
 };
 
 // Validate Existing Stock Adjustment
@@ -354,5 +408,6 @@ module.exports = {
   getSingleProduct,
   updateProduct,
   deleteProduct,
+  reactivateProduct,
   updateProductStock,
 };
