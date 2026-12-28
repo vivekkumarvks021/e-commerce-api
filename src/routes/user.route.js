@@ -1,6 +1,9 @@
 const express = require("express");
 
-const { allowedUsers } = require("../middlewares/allowedUsers.middleware");
+const {
+  allowedUsers,
+  checkUserRole,
+} = require("../middlewares/allowedUsers.middleware");
 
 const { validate } = require("../middlewares/validation.middleware");
 
@@ -9,38 +12,53 @@ const { registerSchema } = require("../validators/auth.validator");
 const { updateUserSchema } = require("../validators/user.validator");
 
 const {
+  updateProfileSchema,
+  changePasswordSchema,
+} = require("../validators/profile.validator");
+
+const {
   getUsers,
   getUserById,
   addUserByAdmin,
+  updateMyProfile,
+  changeMyPassword,
   updateUser,
   deleteUser,
 } = require("../controllers/user.controller");
 
 const userRouter = express.Router();
 
-// Get All Users - Admin
-userRouter.get("/", allowedUsers("admin"), getUsers);
+// Authentication & Authorization
+userRouter.use(allowedUsers("admin", "user"));
 
-// Add User - Admin
-userRouter.post(
-  "/",
-  allowedUsers("admin"),
-  validate(registerSchema),
-  addUserByAdmin,
+// Update Current User Profile
+userRouter.patch("/me", validate(updateProfileSchema), updateMyProfile);
+
+// Change Current User Password
+userRouter.patch(
+  "/me/password",
+  validate(changePasswordSchema),
+  changeMyPassword,
 );
 
 // Get Single User
-userRouter.get("/:userId", allowedUsers("admin", "user"), getUserById);
+userRouter.get("/:userId", getUserById);
 
-// Update User
-userRouter.put(
-  "/:userId",
-  allowedUsers("admin", "user"),
-  validate(updateUserSchema),
-  updateUser,
-);
+// Admin Only Access
+userRouter.use(checkUserRole("admin"));
 
-// Delete User - Admin
-userRouter.delete("/:userId", allowedUsers("admin"), deleteUser);
+// Get All Customers
+userRouter.get("/", getUsers);
 
-module.exports = { userRouter };
+// Add User By Admin
+userRouter.post("/", validate(registerSchema), addUserByAdmin);
+
+// Update User By Admin
+userRouter.put("/:userId", validate(updateUserSchema), updateUser);
+
+// Delete Customer By Admin
+userRouter.delete("/:userId", deleteUser);
+
+module.exports = {
+  userRouter,
+};

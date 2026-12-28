@@ -6,6 +6,7 @@ const getUsers = async (req, res) => {
 
   return res.json({
     success: true,
+
     users,
   });
 };
@@ -18,6 +19,7 @@ const getUserById = async (req, res) => {
 
   return res.json({
     success: true,
+
     user: [user],
   });
 };
@@ -28,11 +30,36 @@ const addUserByAdmin = async (req, res) => {
 
   return res.json({
     success: true,
+
     message: "User Added successfully.",
   });
 };
 
-// Update User
+// Update Current User Profile
+const updateMyProfile = async (req, res) => {
+  const user = await userService.updateMyProfile(req.user, req.body);
+
+  return res.json({
+    success: true,
+
+    message: "Profile updated successfully.",
+
+    user,
+  });
+};
+
+// Change Current User Password
+const changeMyPassword = async (req, res) => {
+  await userService.changeMyPassword(req.user, req.body);
+
+  return res.json({
+    success: true,
+
+    message: "Password changed successfully.",
+  });
+};
+
+// Update User - Admin
 const updateUser = async (req, res) => {
   const { userId } = req.params;
 
@@ -40,6 +67,7 @@ const updateUser = async (req, res) => {
 
   return res.json({
     success: true,
+
     message: "User details updated.",
   });
 };
@@ -52,6 +80,7 @@ const deleteUser = async (req, res) => {
 
   return res.json({
     success: true,
+
     message: "User Deleted.",
   });
 };
@@ -60,6 +89,8 @@ module.exports = {
   getUsers,
   getUserById,
   addUserByAdmin,
+  updateMyProfile,
+  changeMyPassword,
   updateUser,
   deleteUser,
 };
