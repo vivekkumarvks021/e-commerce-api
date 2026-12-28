@@ -23,6 +23,7 @@ const { orderRouter } = require("./routes/order.route");
 const { dashboardRouter } = require("./routes/dashboard.route");
 const { addressRouter } = require("./routes/address.route");
 const { wishlistRouter } = require("./routes/wishlist.route");
+const { reviewRouter } = require("./routes/review.route");
 
 const app = express();
 
@@ -78,6 +79,8 @@ app.use("/admin/dashboard", dashboardRouter);
 app.use("/addresses", addressRouter);
 
 app.use("/wishlist", wishlistRouter);
+
+app.use("/reviews", reviewRouter);
 
 // Undefined Routes
 app.use((req, res, next) => {
